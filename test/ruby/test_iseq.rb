@@ -1798,6 +1798,38 @@ class TestISeq < Test::Unit::TestCase
     end
   end
 
+  # Operands too large for their usual width: more than 255 locals, and a method
+  # long enough that code is more than 64KB from its literals and caches.
+  def test_wide_operands
+    src = <<~RUBY
+      obj = Object.new
+      def obj.locals(o)
+        #{(0...300).map {|i| "v#{i} = o"}.join("; ")}
+        [v0 + v299, v1 < v2, v280 == v281, [v299].length]
+      end
+      def obj.long(f, o)
+        r = []
+        if f
+          #{(0...3000).map {|i| "r << o.to_s << 'wide#{i}' << @iv#{i % 50}.inspect << String.name"}.join("\n")}
+        end
+        r << (o + 1) << (o < 2) << o.succ
+      end
+      [obj.locals(3), obj.locals("a"), obj.long(true, 1).size, obj.long(false, 1)]
+    RUBY
+    expected = [[6, false, true, 1], ["aa", false, true, 1], 3000 * 4 + 3, [2, true, 2]]
+
+    iseq = ISeq.compile(src)
+    assert_equal(expected, iseq.eval)
+    assert_equal(expected, ISeq.load_from_binary(iseq.to_binary).eval)
+
+    # tracing rewrites the opcodes, and must restore the wide ones
+    events = 0
+    traced = TracePoint.new(:line) { events += 1 }.enable { iseq.eval }
+    assert_equal(expected, traced)
+    assert_operator(events, :>, 0)
+    assert_equal(expected, iseq.eval)
+  end
+
   def each_compiler(src)
     COMPILE_METHODS.each do |compile|
       yield ISeq.__send__("compile_#{compile}", src)

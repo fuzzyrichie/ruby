@@ -87,7 +87,7 @@ vm_exec_core(rb_execution_context_t *ec)
 #include "vmtc.inc"
 #if OPT_DIRECT_THREADED_CODE
     if (UNLIKELY(ec == 0)) {
-        return (VALUE)insns_offset_table;
+        return (VALUE)insns_offset_tables;
     }
     /* what opcodes are offsets from */
     const char *const insn_base = (const char *)TC_BASE_ADDRESS + rb_iseq_opcode_bias;
@@ -108,10 +108,10 @@ vm_exec_core(rb_execution_context_t *ec)
 }
 
 #if OPT_DIRECT_THREADED_CODE
-const int *
-rb_vm_insn_offset_table(void)
+const int *const *
+rb_vm_insn_offset_tables(void)
 {
-    return (const int *)vm_exec_core(0);
+    return (const int *const *)vm_exec_core(0);
 }
 #endif
 

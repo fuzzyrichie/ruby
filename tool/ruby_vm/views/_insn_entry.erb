@@ -11,24 +11,47 @@
 /* insn <%= insn.pretty_name %> */
 INSN_ENTRY(<%= insn.name %>)
 {
+% if insn.operands.empty?
     /* ###  Declare that we have just entered into an instruction. ### */
     START_OF_ORIGINAL_INSN(<%= insn.name %>);
     DEBUG_ENTER_INSN(<%=cstr insn.name %>);
 
+% end
     /* ###  Declare and assign variables. ### */
 % insn.preamble.each do |konst|
 <%= render_c_expr konst -%>
 % end
-%
 % unless insn.operands.empty?
-    const rb_code_t *operand_pc = GET_PC() + ISEQ_OPCODE_WIDTH;
-% end
-% insn.operands.each_with_index do |ope, i|
-%   if i == insn.operands.size - 1
-    /* where CALL_SIMPLE_METHOD() restarts: the last operand is its CALL_DATA */
-    const rb_code_t *const MAYBE_UNUSED(simple_send_pc) = operand_pc - ISEQ_OPCODE_WIDTH;
+%   insn.operands.each do |ope|
+    <%= ope[:decl] %>;
 %   end
-    <%= ope[:decl] %> = <%= insn.decode_operand(ope, 'operand_pc') %>;
+    /* where CALL_SIMPLE_METHOD() restarts: the last operand is its CALL_DATA */
+    const rb_code_t *MAYBE_UNUSED(simple_send_pc);
+    const rb_code_t *operand_pc = GET_PC() + ISEQ_OPCODE_WIDTH;
+%   insn.operands.each_with_index do |ope, i|
+%     if i == insn.operands.size - 1
+    simple_send_pc = operand_pc - ISEQ_OPCODE_WIDTH;
+%     end
+    <%= ope[:name] %> = <%= insn.decode_operand(ope, 'operand_pc', narrow: true) %>;
+%   end
+
+    /* Where wide opcodes, and other instructions which become this one, come
+     * in: any operand may be escaped. */
+    if (0) {
+        goto start_of_<%= insn.name %>;
+      start_of_<%= insn.name %>:
+#if OPT_DIRECT_THREADED_CODE
+      LABEL(wide_<%= insn.name %>):
+#endif
+        operand_pc = GET_PC() + ISEQ_OPCODE_WIDTH;
+%   insn.operands.each_with_index do |ope, i|
+%     if i == insn.operands.size - 1
+        simple_send_pc = operand_pc - ISEQ_OPCODE_WIDTH;
+%     end
+        <%= ope[:name] %> = <%= insn.decode_operand(ope, 'operand_pc') %>;
+%   end
+    }
+    DEBUG_ENTER_INSN(<%=cstr insn.name %>);
 % end
 #   define INSN_ATTR(x) <%= insn.call_attribute(' ## x ## ') %>
     const bool MAYBE_UNUSED(leaf) = INSN_ATTR(leaf);

@@ -17,7 +17,10 @@
       everything else       2 bytes, native endian
 
   A value which does not fit is replaced by all ones, followed by the value in
-  8 bytes.  Such escapes are rare, so the check for one is predictable.
+  8 bytes.  Such escapes are rare.  With direct threaded code, an instruction
+  which has one gets a second "wide" opcode, whose handler checks each operand;
+  the plain handler does not check.  Both opcodes are the same instruction to
+  everything else.
 
   What the integer means depends on the operand type:
 
@@ -69,9 +72,9 @@
 
 #if OPT_DIRECT_THREADED_CODE
 /* The offsets vm_exec_core's handlers have from its dispatch base label. */
-const int *rb_vm_insn_offset_table(void);
+const int *const *rb_vm_insn_offset_tables(void); /* plain, then wide */
 extern int rb_iseq_opcode_bias;           /* from that label to what opcodes count from */
-extern int16_t rb_iseq_insn_opcode[256];  /* instruction to opcode */
+extern int16_t rb_iseq_insn_opcode[2][256]; /* [wide][instruction] to opcode */
 extern uint8_t rb_iseq_opcode_insn[0x10000]; /* opcode to instruction */
 #endif
 
@@ -95,16 +98,9 @@ rb_iseq_insn_at(const rb_code_t *pc)
 #endif
 }
 
-static inline void
-rb_iseq_insn_write(rb_code_t *pc, int insn)
-{
-#if OPT_DIRECT_THREADED_CODE
-    const int16_t opcode = rb_iseq_insn_opcode[insn];
-#else
-    const int16_t opcode = (int16_t)insn;
-#endif
-    memcpy(pc, &opcode, sizeof(opcode));
-}
+/* Write the opcode of an instruction whose operands are already at pc, as it
+ * depends on whether any of them is escaped. */
+void rb_iseq_insn_write(rb_code_t *pc, int insn);
 
 /* Widths of the two operand classes, and what an escape adds. */
 #define ISEQ_NUM_WIDTH 1u
@@ -192,6 +188,35 @@ rb_code_word(const rb_code_t **ptr)
     return v;
 }
 
+/* The same readers for the plain handlers, which only run on instructions
+ * without escapes. */
+#if OPT_DIRECT_THREADED_CODE
+static ALWAYS_INLINE(uint64_t rb_code_num_narrow(const rb_code_t **ptr));
+static inline uint64_t
+rb_code_num_narrow(const rb_code_t **ptr)
+{
+    const rb_code_t *p = *ptr;
+    VM_ASSERT(p[0] != UINT8_MAX);
+    *ptr = p + ISEQ_NUM_WIDTH;
+    return p[0];
+}
+
+static ALWAYS_INLINE(uint64_t rb_code_word_narrow(const rb_code_t **ptr));
+static inline uint64_t
+rb_code_word_narrow(const rb_code_t **ptr)
+{
+    const rb_code_t *p = *ptr;
+    uint16_t w;
+    ISEQ_LOAD(w, p);
+    VM_ASSERT(w != UINT16_MAX);
+    *ptr = p + ISEQ_WORD_WIDTH;
+    return w;
+}
+#else
+# define rb_code_num_narrow(ptr) rb_code_num(ptr)
+# define rb_code_word_narrow(ptr) rb_code_word(ptr)
+#endif
+
 /* Length of the operand of the given width starting at p. */
 static inline unsigned int
 rb_code_operand_len(const rb_code_t *p, unsigned int width)
@@ -245,6 +270,40 @@ rb_code_value(const rb_code_t **ptr)
 {
     const rb_code_t *at = *ptr;
     uint64_t v = rb_code_word(ptr);
+    /* Inline values are never escaped, so the low 16 bits hold all of them. */
+    if (v & 1) return (VALUE)(SIGNED_VALUE)((int16_t)v >> 1);
+    return *(const VALUE *)(at - (v >> 1));
+}
+
+static ALWAYS_INLINE(int64_t rb_code_sint_narrow(const rb_code_t **ptr));
+static inline int64_t
+rb_code_sint_narrow(const rb_code_t **ptr)
+{
+    return (int16_t)rb_code_word_narrow(ptr);
+}
+
+static ALWAYS_INLINE(void *rb_code_ref_narrow(const rb_code_t **ptr));
+static inline void *
+rb_code_ref_narrow(const rb_code_t **ptr)
+{
+    const rb_code_t *at = *ptr;
+    uint64_t distance = rb_code_word_narrow(ptr);
+    return (void *)(at - distance);
+}
+
+static ALWAYS_INLINE(VALUE rb_code_literal_narrow(const rb_code_t **ptr));
+static inline VALUE
+rb_code_literal_narrow(const rb_code_t **ptr)
+{
+    return *(const VALUE *)rb_code_ref_narrow(ptr);
+}
+
+static ALWAYS_INLINE(VALUE rb_code_value_narrow(const rb_code_t **ptr));
+static inline VALUE
+rb_code_value_narrow(const rb_code_t **ptr)
+{
+    const rb_code_t *at = *ptr;
+    uint64_t v = rb_code_word_narrow(ptr);
     /* Inline values are never escaped, so the low 16 bits hold all of them. */
     if (v & 1) return (VALUE)(SIGNED_VALUE)((int16_t)v >> 1);
     return *(const VALUE *)(at - (v >> 1));

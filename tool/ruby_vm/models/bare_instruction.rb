@@ -89,7 +89,8 @@ class RubyVM::BareInstruction
   end
 
   # C expression reading the operand +ope+ and advancing +cursor+.
-  def decode_operand ope, cursor
+  # With +narrow+, the operand is known not to be escaped.
+  def decode_operand ope, cursor, narrow: false
     reader = case ope[:type]
              when 'rb_num_t', 'lindex_t' then 'rb_code_num'
              when 'OFFSET' then 'rb_code_sint'
@@ -98,7 +99,7 @@ class RubyVM::BareInstruction
              when 'CDHASH', 'ID', 'RB_BUILTIN', 'rb_insn_func_t' then 'rb_code_literal'
              else raise "no decoder for operand type #{ope[:type]}"
              end
-    "(#{ope[:type]})#{reader}(&#{cursor})"
+    "(#{ope[:type]})#{reader}#{'_narrow' if narrow}(&#{cursor})"
   end
 
   def cast_to_VALUE var, expr = var[:name]

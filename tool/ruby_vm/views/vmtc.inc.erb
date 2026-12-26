@@ -28,6 +28,22 @@ static const int insns_offset_table[] = {
 };
 
 ASSERT_VM_INSTRUCTION_SIZE(insns_offset_table);
+
+/* handlers which check for escaped operands, for instructions having operands */
+static const int insns_wide_offset_table[] = {
+% insns.each do |i|
+    LABEL_OFFSET(<%= i.name.start_with?('trace_') || i.operands.empty? ? i.name : "wide_#{i.name}" %>),
+% end
+#if USE_ZJIT
+% zjit_insns.each do |i|
+    LABEL_OFFSET(<%= i.name %>),
+% end
+#endif
+};
+
+ASSERT_VM_INSTRUCTION_SIZE(insns_wide_offset_table);
+
+static const int *const insns_offset_tables[] = {insns_offset_table, insns_wide_offset_table};
 #else
 static const void *const insns_address_table[] = {
 % insns.each do |i|

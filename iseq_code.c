@@ -23,7 +23,7 @@ STATIC_ASSERT(iseq_insn_fits_in_a_byte, VM_INSTRUCTION_SIZE <= 256);
 
 #if OPT_DIRECT_THREADED_CODE
 int rb_iseq_opcode_bias;
-int16_t rb_iseq_insn_opcode[256];
+int16_t rb_iseq_insn_opcode[2][256];
 uint8_t rb_iseq_opcode_insn[0x10000];
 #endif
 
@@ -32,11 +32,13 @@ void
 rb_vm_encoded_insn_data_table_init(void)
 {
 #if OPT_DIRECT_THREADED_CODE
-    const int *offsets = rb_vm_insn_offset_table();
-    int min = offsets[0], max = offsets[0];
-    for (int i = 1; i < VM_INSTRUCTION_SIZE; i++) {
-        if (offsets[i] < min) min = offsets[i];
-        if (offsets[i] > max) max = offsets[i];
+    const int *const *offsets = rb_vm_insn_offset_tables();
+    int min = offsets[0][0], max = offsets[0][0];
+    for (int wide = 0; wide < 2; wide++) {
+        for (int i = 0; i < VM_INSTRUCTION_SIZE; i++) {
+            if (offsets[wide][i] < min) min = offsets[wide][i];
+            if (offsets[wide][i] > max) max = offsets[wide][i];
+        }
     }
     /* opcodes count from the middle of the handlers, to reach 64KB of them */
     if (max - min > UINT16_MAX) {
@@ -45,12 +47,16 @@ rb_vm_encoded_insn_data_table_init(void)
     rb_iseq_opcode_bias = min - INT16_MIN;
 
     static bool used[0x10000];
-    for (int i = 0; i < VM_INSTRUCTION_SIZE; i++) {
-        const int16_t opcode = (int16_t)(offsets[i] - rb_iseq_opcode_bias);
-        if (used[(uint16_t)opcode]) rb_bug("%s shares its handler with %s", insn_name(i), insn_name(rb_iseq_opcode_insn[(uint16_t)opcode]));
-        used[(uint16_t)opcode] = true;
-        rb_iseq_insn_opcode[i] = opcode;
-        rb_iseq_opcode_insn[(uint16_t)opcode] = (uint8_t)i;
+    for (int wide = 0; wide < 2; wide++) {
+        for (int i = 0; i < VM_INSTRUCTION_SIZE; i++) {
+            const int16_t opcode = (int16_t)(offsets[wide][i] - rb_iseq_opcode_bias);
+            rb_iseq_insn_opcode[wide][i] = opcode;
+            /* instructions without a wide handler use the plain one */
+            if (wide && offsets[wide][i] == offsets[0][i]) continue;
+            if (used[(uint16_t)opcode]) rb_bug("%s shares its handler with %s", insn_name(i), insn_name(rb_iseq_opcode_insn[(uint16_t)opcode]));
+            used[(uint16_t)opcode] = true;
+            rb_iseq_opcode_insn[(uint16_t)opcode] = (uint8_t)i;
+        }
     }
 #endif
 }
@@ -59,6 +65,27 @@ static inline unsigned int
 operand_width(char type)
 {
     return (type == TS_NUM || type == TS_LINDEX) ? ISEQ_NUM_WIDTH : ISEQ_WORD_WIDTH;
+}
+
+void
+rb_iseq_insn_write(rb_code_t *pc, int insn)
+{
+#if OPT_DIRECT_THREADED_CODE
+    const char *types = insn_op_types(rb_vm_insn_decode(insn));
+    const rb_code_t *p = pc + ISEQ_OPCODE_WIDTH;
+    int wide = 0;
+
+    for (int i = 0; types[i]; i++) {
+        const unsigned int width = operand_width(types[i]);
+        const unsigned int len = rb_code_operand_len(p, width);
+        if (len != width) wide = 1;
+        p += len;
+    }
+    const int16_t opcode = rb_iseq_insn_opcode[wide][insn];
+#else
+    const int16_t opcode = (int16_t)insn;
+#endif
+    memcpy(pc, &opcode, sizeof(opcode));
 }
 
 unsigned int
@@ -536,7 +563,6 @@ rb_iseq_builder_finish(struct rb_iseq_builder *b, const rb_iseq_t *iseq)
     for (unsigned int i = 0; i < b->insn_count; i++) {
         const struct builder_insn *insn = &b->insns[i];
         rb_code_t *p = code + insn->pos;
-        rb_iseq_insn_write(p, insn->insn);
         p += ISEQ_OPCODE_WIDTH;
         for (unsigned int j = insn->first_operand; j < insn[1].first_operand; j++) {
             const struct builder_operand *op = &b->operands[j];
@@ -544,6 +570,8 @@ rb_iseq_builder_finish(struct rb_iseq_builder *b, const rb_iseq_t *iseq)
             p = write_operand(p, v, op->base_width, op->width);
         }
         RUBY_ASSERT(p == code + insn[1].pos);
+        /* last, as the opcode depends on the operands' widths */
+        rb_iseq_insn_write(code + insn->pos, insn->insn);
     }
 
     for (int i = 0; i < 2; i++) {
