@@ -88,6 +88,19 @@ class RubyVM::BareInstruction
     return false
   end
 
+  # C expression reading the operand +ope+ and advancing +cursor+.
+  def decode_operand ope, cursor
+    reader = case ope[:type]
+             when 'rb_num_t', 'lindex_t' then 'rb_code_num'
+             when 'OFFSET' then 'rb_code_sint'
+             when 'VALUE', 'ISEQ' then 'rb_code_value'
+             when 'IC', 'IVC', 'ICVARC', 'CALL_DATA' then 'rb_code_ref'
+             when 'CDHASH', 'ID', 'RB_BUILTIN', 'rb_insn_func_t' then 'rb_code_literal'
+             else raise "no decoder for operand type #{ope[:type]}"
+             end
+    "(#{ope[:type]})#{reader}(&#{cursor})"
+  end
+
   def cast_to_VALUE var, expr = var[:name]
     RubyVM::Typemap.typecast_to_VALUE var[:type], expr
   end

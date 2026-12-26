@@ -169,6 +169,8 @@ COMMONOBJS    = \
 		io.$(OBJEXT) \
 		io_buffer.$(OBJEXT) \
 		iseq.$(OBJEXT) \
+		iseq_code.$(OBJEXT) \
+		iseq_heap.$(OBJEXT) \
 		load.$(OBJEXT) \
 		marshal.$(OBJEXT) \
 		math.$(OBJEXT) \
@@ -2122,3 +2124,7 @@ builtin.$(OBJEXT): {$(VPATH)}builtin_binary.rbbin
 !include $(srcdir)/prism/srcs.mk
 !include $(DEPENDENCIES_DIR)/depend
 !include $(srcdir)/coroutine/test.mk
+
+# dependencies of the variable length instruction encoder and the iseq heap
+iseq_code.$(OBJEXT): {$(VPATH)}iseq_code.c {$(VPATH)}iseq_code.h {$(VPATH)}iseq_heap.h {$(VPATH)}iseq.h {$(VPATH)}vm_core.h {$(VPATH)}insns.inc {$(VPATH)}insns_info.inc {$(VPATH)}id.h $(arch_hdrdir)/ruby/config.h
+iseq_heap.$(OBJEXT): {$(VPATH)}iseq_heap.c {$(VPATH)}iseq_heap.h {$(VPATH)}internal.h {$(VPATH)}id.h $(arch_hdrdir)/ruby/config.h

@@ -39,7 +39,7 @@ id2str(ID id)
 #define rb_id2str(id) id2str(id)
 
 inline static int
-calc_pos(const rb_iseq_t *iseq, const VALUE *pc, int *lineno, int *node_id)
+calc_pos(const rb_iseq_t *iseq, const rb_code_t *pc, int *lineno, int *node_id)
 {
     VM_ASSERT(iseq);
 
@@ -87,7 +87,7 @@ calc_pos(const rb_iseq_t *iseq, const VALUE *pc, int *lineno, int *node_id)
 }
 
 inline static int
-calc_lineno(const rb_iseq_t *iseq, const VALUE *pc)
+calc_lineno(const rb_iseq_t *iseq, const rb_code_t *pc)
 {
     int lineno;
     if (calc_pos(iseq, pc, &lineno, NULL)) return lineno;
@@ -95,7 +95,7 @@ calc_lineno(const rb_iseq_t *iseq, const VALUE *pc)
 }
 
 inline static int
-calc_node_id(const rb_iseq_t *iseq, const VALUE *pc)
+calc_node_id(const rb_iseq_t *iseq, const rb_code_t *pc)
 {
     int node_id;
     if (calc_pos(iseq, pc, NULL, &node_id)) return node_id;
@@ -123,7 +123,7 @@ rb_vm_get_sourceline(const rb_control_frame_t *cfp)
 typedef struct rb_backtrace_location_struct {
     const rb_callable_method_entry_t *cme;
     const rb_iseq_t *iseq;
-    const VALUE *pc;
+    const rb_code_t *pc;
 } rb_backtrace_location_t;
 
 struct valued_frame_info {
@@ -942,7 +942,7 @@ is_rescue_or_ensure_frame(const rb_control_frame_t *cfp)
 }
 
 static void
-bt_backpatch_loc(unsigned long backpatch_counter, rb_backtrace_location_t *loc, const rb_iseq_t *iseq, const VALUE *pc)
+bt_backpatch_loc(unsigned long backpatch_counter, rb_backtrace_location_t *loc, const rb_iseq_t *iseq, const rb_code_t *pc)
 {
     for (; backpatch_counter > 0; backpatch_counter--, loc--) {
         loc->iseq = iseq;
@@ -1017,7 +1017,7 @@ rb_ec_partial_backtrace_object(const rb_execution_context_t *ec, rb_len_t start_
                     if (skip_internal && internal) continue;
                     if (!skip_next_frame) {
                         const rb_iseq_t *iseq = CFP_ISEQ(cfp);
-                        const VALUE *pc = CFP_PC(cfp);
+                        const rb_code_t *pc = CFP_PC(cfp);
                         if (internal && backpatch_counter > 0) {
                             // To keep only one internal frame, discard the previous backpatch frames
                             bt->backtrace_size -= backpatch_counter;
@@ -1392,7 +1392,7 @@ static void
 oldbt_iter_iseq(void *ptr, const rb_control_frame_t *cfp)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(cfp);
-    const VALUE *pc = CFP_PC(cfp);
+    const rb_code_t *pc = CFP_PC(cfp);
     struct oldbt_arg *arg = (struct oldbt_arg *)ptr;
     VALUE file = arg->filename = rb_iseq_path(iseq);
     VALUE name = ISEQ_BODY(iseq)->location.label;
@@ -2125,9 +2125,9 @@ thread_profile_frames(rb_execution_context_t *ec, int start, int limit, VALUE *b
             }
 
             if (lines) {
-                const VALUE *pc = CFP_PC(cfp);
-                VALUE *iseq_encoded = ISEQ_BODY(iseq)->iseq_encoded;
-                VALUE *pc_end = iseq_encoded + iseq_body_iseq_size(ISEQ_BODY(iseq));
+                const rb_code_t *pc = CFP_PC(cfp);
+                rb_code_t *iseq_encoded = ISEQ_BODY(iseq)->iseq_encoded;
+                rb_code_t *pc_end = iseq_encoded + iseq_body_iseq_size(ISEQ_BODY(iseq));
 
                 // The topmost frame may have an invalid PC because the JIT
                 // may leave it uninitialized for speed. JIT code must update the PC

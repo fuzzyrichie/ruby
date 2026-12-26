@@ -37,6 +37,7 @@
 /* finish iseq array */
 #include "insns.inc"
 #include "insns_info.inc"
+#include "iseq_code.h"
 
 extern rb_method_definition_t *rb_method_definition_create(rb_method_type_t type, ID mid);
 extern void rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *def, void *opts);
@@ -237,12 +238,11 @@ static bool vm_stack_canary_was_born = false;
 // Return the index of the instruction right before the given PC.
 // This is needed because insn_entry advances PC before the insn body.
 static unsigned int
-previous_insn_index(const rb_iseq_t *iseq, const VALUE *pc)
+previous_insn_index(const rb_iseq_t *iseq, const rb_code_t *pc)
 {
     unsigned int pos = 0;
     while (pos < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
-        int opcode = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[pos]);
-        unsigned int next_pos = pos + insn_len(opcode);
+        unsigned int next_pos = pos + rb_iseq_insn_bytesize(ISEQ_BODY(iseq)->iseq_encoded + pos);
         if (ISEQ_BODY(iseq)->iseq_encoded + next_pos == pc) {
             return pos;
         }
@@ -277,14 +277,13 @@ rb_vm_check_canary(const rb_execution_context_t *ec, VALUE *sp)
         sp[0] = Qundef;
     }
 
-    const VALUE *orig = rb_iseq_original_iseq(iseq);
     const VALUE iseqw = rb_iseqw_new(iseq);
     const VALUE inspection = rb_inspect(iseqw);
     const char *stri = rb_str_to_cstr(inspection);
     const VALUE disasm = rb_iseq_disasm(iseq);
     const char *strd = rb_str_to_cstr(disasm);
     const ptrdiff_t pos = previous_insn_index(iseq, GET_PC());
-    const enum ruby_vminsn_type insn = (enum ruby_vminsn_type)orig[pos];
+    const enum ruby_vminsn_type insn = (enum ruby_vminsn_type)rb_iseq_bare_insn(ISEQ_BODY(iseq)->iseq_encoded + pos);
     const char *name = insn_name(insn);
 
     /* rb_bug() is not capable of outputting this large contents.  It
@@ -391,7 +390,7 @@ vm_push_frame(rb_execution_context_t *ec,
               VALUE self,
               VALUE specval,
               VALUE cref_or_me,
-              const VALUE *pc,
+              const rb_code_t *pc,
               VALUE *sp,
               int local_size,
               int stack_max)
@@ -493,7 +492,7 @@ rb_vm_push_frame_dummy(rb_execution_context_t *ec, VALUE dmy_iseq)
                   ec->cfp->self, // VALUE self,
                   VM_BLOCK_HANDLER_NONE, // VALUE specval,
                   Qfalse, // VALUE cref_or_me,
-                  NULL, // const VALUE *pc,
+                  NULL, // const rb_code_t *pc,
                   ec->cfp->sp, // VALUE *sp,
                   0, // int local_size,
                   0); // int stack_max
@@ -1780,7 +1779,7 @@ vm_throw_start(const rb_execution_context_t *ec, rb_control_frame_t *const reg_c
                 if (escape_cfp->ep == ep) {
                     const rb_iseq_t *const iseq = CFP_ISEQ(escape_cfp);
                     const VALUE epc = CFP_PC(escape_cfp) - ISEQ_BODY(iseq)->iseq_encoded;
-                    const struct iseq_catch_table *const ct = ISEQ_BODY(iseq)->catch_table;
+                    const struct iseq_catch_table *const ct = rb_iseq_catch_table(ISEQ_BODY(iseq));
                     unsigned int i;
 
                     if (!ct) break;
@@ -2369,7 +2368,7 @@ static bool
 vm_cd_owned_by_iseq_p(const struct rb_call_data *cd, const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    return cd >= body->call_data && cd < body->call_data + iseq_body_ci_size(body);
+    return cd >= ISEQ_CALL_DATA(body) && cd < ISEQ_CALL_DATA(body) + iseq_body_ci_size(body);
 }
 #endif
 
@@ -3373,7 +3372,7 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
             if (vm_call_iseq_optimizable_p(ci, cc)) {
                 if ((ISEQ_BODY(iseq)->builtin_attrs & BUILTIN_ATTR_SINGLE_NOARG_LEAF) && ruby_vm_c_events_enabled == 0) {
                     VM_ASSERT(ISEQ_BODY(iseq)->builtin_attrs & BUILTIN_ATTR_LEAF);
-                    vm_cc_bf_set(cc, (void *)ISEQ_BODY(iseq)->iseq_encoded[1]);
+                    vm_cc_bf_set(cc, (void *)rb_iseq_operand(ISEQ_BODY(iseq)->iseq_encoded, 0));
                     rbimpl_atomic_ptr_store((volatile void **)&cc->call_,
                                             (void *)(uintptr_t)vm_call_single_noarg_leaf_builtin,
                                             RBIMPL_ATOMIC_RELEASE);
@@ -7124,14 +7123,14 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
     if (rb_yjit_enabled_p && (jit_data = rb_iseq_jit_data(iseq)) && jit_data->payload) {
         // Multiple `opt_getconstant_path` instructions may share the same IC,
         // we must call `rb_yjit_constant_ic_update` for each of them.
-        const VALUE *encoded = ISEQ_BODY(iseq)->iseq_encoded;
+        const rb_code_t *encoded = ISEQ_BODY(iseq)->iseq_encoded;
         unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
         for (unsigned int pos = 0; pos < size;) {
-            int insn = rb_vm_insn_decode(encoded[pos]);
-            if (insn == BIN(opt_getconstant_path) && (IC)encoded[pos + 1] == ic) {
+            int insn = rb_iseq_bare_insn(encoded + pos);
+            if (insn == BIN(opt_getconstant_path) && (IC)rb_iseq_operand(encoded + pos, 0) == ic) {
                 rb_yjit_constant_ic_update(iseq, ic, pos);
             }
-            pos += insn_len(insn);
+            pos += rb_iseq_insn_bytesize(encoded + pos);
         }
     }
 #endif
@@ -7772,7 +7771,7 @@ vm_opt_regexpmatch2(VALUE recv, VALUE obj)
 NOINLINE(static void vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp));
 
 static inline void
-vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const VALUE *pc, size_t pc_len,
+vm_trace_hook(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, const rb_code_t *pc, size_t pc_len,
               rb_event_flag_t pc_events, rb_event_flag_t target_event,
               rb_hook_list_t *global_hooks, st_data_t local_hooks_key, VALUE val)
 {
@@ -7817,7 +7816,7 @@ rescue_errinfo(rb_execution_context_t *ec, rb_control_frame_t *cfp)
 static void
 vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
 {
-    const VALUE *pc = reg_cfp->pc;
+    const rb_code_t *pc = reg_cfp->pc;
     rb_ractor_t *r = rb_ec_ractor_ptr(ec);
     rb_event_flag_t enabled_flags = r->pub.hooks.events & ISEQ_TRACE_EVENTS;
     rb_event_flag_t ractor_events = enabled_flags;
@@ -7879,7 +7878,7 @@ vm_trace(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp)
             /* Note, not considering iseq local events here since the same
              * iseq could be used in multiple bmethods. */
             rb_event_flag_t bmethod_events = ractor_events | bmethod_local_events;
-            const size_t pc_len = (size_t)insn_len(rb_vm_insn_decode(*pc));
+            const size_t pc_len = (size_t)rb_iseq_insn_bytesize(pc);
 
             if (0) {
                 VALUE path = rb_iseq_path(iseq);

@@ -16,7 +16,7 @@
 typedef struct zjit_jit_frame {
     // Program counter for this frame, used for backtraces and GC.
     // NULL for C frames (they don't have a Ruby PC).
-    const VALUE *pc;
+    const rb_code_t *pc;
     // The ISEQ this frame belongs to. Marked via rb_execution_context_mark_ctx.
     // NULL for C frames.
     const rb_iseq_t *iseq;
@@ -155,7 +155,7 @@ CFP_ZJIT_FRAME_P(const rb_control_frame_t *cfp)
     return cfp->jit_return != NULL;
 }
 
-static inline const VALUE*
+static inline const rb_code_t*
 CFP_PC(const rb_control_frame_t *cfp)
 {
     if (CFP_ZJIT_FRAME_P(cfp)) {

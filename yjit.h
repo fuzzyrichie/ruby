@@ -50,7 +50,7 @@ void rb_yjit_invalidate_single_ractor(void);
 void rb_yjit_constant_ic_update(const rb_iseq_t *const iseq, IC ic, unsigned insn_idx);
 void rb_yjit_tracing_invalidate_all(void);
 void rb_yjit_show_usage(int help, int highlight, unsigned int width, int columns);
-void rb_yjit_lazy_push_frame(const VALUE *pc);
+void rb_yjit_lazy_push_frame(const rb_code_t *pc);
 void rb_yjit_invalidate_no_singleton_class(VALUE klass);
 void rb_yjit_invalidate_ep_is_bp(const rb_iseq_t *iseq);
 void rb_yjit_mark_all_writeable(void);
@@ -78,7 +78,7 @@ static inline void rb_yjit_iseq_free(const rb_iseq_t *iseq) {}
 static inline void rb_yjit_invalidate_single_ractor(void) {}
 static inline void rb_yjit_constant_ic_update(const rb_iseq_t *const iseq, IC ic, unsigned insn_idx) {}
 static inline void rb_yjit_tracing_invalidate_all(void) {}
-static inline void rb_yjit_lazy_push_frame(const VALUE *pc) {}
+static inline void rb_yjit_lazy_push_frame(const rb_code_t *pc) {}
 static inline void rb_yjit_invalidate_no_singleton_class(VALUE klass) {}
 static inline void rb_yjit_invalidate_ep_is_bp(const rb_iseq_t *iseq) {}
 

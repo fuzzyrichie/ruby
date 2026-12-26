@@ -3010,7 +3010,7 @@ hook_before_rewind(rb_execution_context_t *ec, bool cfp_returning_with_value, in
   C1      : pushed by send insn (CFUNC)
 
   struct CONTROL_FRAME {
-    VALUE *pc;                  // cfp[0], program counter
+    rb_code_t *pc;              // cfp[0], program counter
     VALUE *sp;                  // cfp[1], stack pointer
     rb_iseq_t *iseq;            // cfp[2], iseq
     VALUE self;                 // cfp[3], self
@@ -3058,7 +3058,7 @@ hook_before_rewind(rb_execution_context_t *ec, bool cfp_returning_with_value, in
   };
 
   struct C_METHOD_CONTROL_FRAME {
-    VALUE *pc;                       // 0
+    rb_code_t *pc;                   // 0
     VALUE *sp;                       // stack pointer
     rb_iseq_t *iseq;                 // cmi
     VALUE self;                      // ?
@@ -3067,7 +3067,7 @@ hook_before_rewind(rb_execution_context_t *ec, bool cfp_returning_with_value, in
   };
 
   struct C_BLOCK_CONTROL_FRAME {
-    VALUE *pc;                       // point only "finish" insn
+    rb_code_t *pc;                   // point only "finish" insn
     VALUE *sp;                       // sp
     rb_iseq_t *iseq;                 // ?
     VALUE self;                      //
@@ -3446,7 +3446,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
                         THROW_DATA_STATE_SET(err, state = TAG_BREAK);
                     }
                     else {
-                        ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+                        ct = rb_iseq_catch_table(ISEQ_BODY(CFP_ISEQ(cfp)));
                         if (ct) for (i = 0; i < ct->size; i++) {
                             entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
                             if (entry->start < epc && entry->end >= epc) {
@@ -3480,7 +3480,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
         }
 
         if (state == TAG_RAISE) {
-            ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+            ct = rb_iseq_catch_table(ISEQ_BODY(CFP_ISEQ(cfp)));
             if (ct) for (i = 0; i < ct->size; i++) {
                 entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
                 if (entry->start < epc && entry->end >= epc) {
@@ -3496,7 +3496,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
             }
         }
         else if (state == TAG_RETRY) {
-            ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+            ct = rb_iseq_catch_table(ISEQ_BODY(CFP_ISEQ(cfp)));
             if (ct) for (i = 0; i < ct->size; i++) {
                 entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
                 if (entry->start < epc && entry->end >= epc) {
@@ -3530,7 +3530,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
                 /* otherwise = dontcare */
             }[state];
 
-            ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+            ct = rb_iseq_catch_table(ISEQ_BODY(CFP_ISEQ(cfp)));
             if (ct) for (i = 0; i < ct->size; i++) {
                 entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
 
@@ -3557,7 +3557,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
             }
         }
         else {
-            ct = ISEQ_BODY(CFP_ISEQ(cfp))->catch_table;
+            ct = rb_iseq_catch_table(ISEQ_BODY(CFP_ISEQ(cfp)));
             if (ct) for (i = 0; i < ct->size; i++) {
                 entry = UNALIGNED_MEMBER_PTR(ct, entries[i]);
                 if (entry->start < epc && entry->end >= epc) {
@@ -3981,7 +3981,6 @@ ruby_vm_destruct(rb_vm_t *vm)
         rb_thread_t *th = vm->ractor.main_thread;
 
         if (rb_free_at_exit) {
-            rb_free_encoded_insn_data();
             rb_free_global_enc_table();
             rb_free_loaded_builtin_table();
             rb_free_global_symbol_table();

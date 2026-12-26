@@ -84,17 +84,16 @@ error !
 /**********************************/
 #if OPT_DIRECT_THREADED_CODE
 
-/* Instruction slots hold the handler's offset from this label in vm_exec_core,
- * rather than its address. */
+/* Opcodes are a handler's offset from a point rb_iseq_opcode_bias away from
+ * this label in vm_exec_core, rather than its address. */
 #define TC_BASE_LABEL first
 #define TC_BASE_ADDRESS RB_GNUC_EXTENSION(&&TC_BASE_LABEL)
 #define LABEL_OFFSET(x) ((int)(RB_GNUC_EXTENSION(&&LABEL(x) - &&TC_BASE_LABEL)))
-#define LABEL_ADDRESS(offset) ((void const *)((char const *)TC_BASE_ADDRESS + (int32_t)(offset)))
 
 /* for GCC 3.4.x */
 #define TC_DISPATCH(insn) \
   INSN_DISPATCH_SIG(insn); \
-  RB_GNUC_EXTENSION_BLOCK(goto *LABEL_ADDRESS(GET_CURRENT_INSN())); \
+  RB_GNUC_EXTENSION_BLOCK(goto *(void const *)(insn_base + GET_CURRENT_INSN())); \
   ;
 
 #else
@@ -117,7 +116,7 @@ error !
   {
 
 #define END_INSNS_DISPATCH()    \
-      rb_bug("unknown insn: %"PRIdVALUE, GET_CURRENT_INSN());   \
+      rb_bug("unknown insn: %d", GET_CURRENT_INSN());   \
   }   /* end of while loop */   \
 
 #define NEXT_INSN() TC_DISPATCH(__NEXT_INSN__)

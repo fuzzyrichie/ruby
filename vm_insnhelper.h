@@ -94,8 +94,7 @@ enum vm_regan_acttype {
 /* PC */
 #define GET_PC()           (COLLECT_USAGE_REGISTER_HELPER(PC, GET, VM_REG_PC))
 #define SET_PC(x)          (VM_REG_PC = (COLLECT_USAGE_REGISTER_HELPER(PC, SET, (x))))
-#define GET_CURRENT_INSN() (*GET_PC())
-#define GET_OPERAND(n)     (GET_PC()[(n)])
+#define GET_CURRENT_INSN() rb_iseq_opcode(GET_PC())
 #define ADD_PC(n)          (SET_PC(VM_REG_PC + (n)))
 #define JUMP(dst)          (SET_PC(VM_REG_PC + (dst)))
 
@@ -186,9 +185,11 @@ CC_SET_FASTPATH(const struct rb_callcache *cc, vm_call_handler func, bool enable
 /* others                                                 */
 /**********************************************************/
 
+/* Run opt_send_without_block on this instruction's CALL_DATA, which is its last
+ * operand: pretend an opcode byte sits right before it.  The operand is decoded
+ * relative to its own address, so this is transparent. */
 #define CALL_SIMPLE_METHOD() do { \
-    rb_snum_t insn_width = attr_width_opt_send_without_block(0); \
-    ADD_PC(-insn_width); \
+    SET_PC(simple_send_pc); \
     DISPATCH_ORIGINAL_INSN(opt_send_without_block); \
 } while (0)
 

@@ -200,6 +200,9 @@ void *rb_register_sigaltstack(void *);
 #endif /* OPT_CALL_THREADED_CODE */
 
 void rb_vm_encoded_insn_data_table_init(void);
+/* one byte of instruction sequence code, see iseq_code.h */
+typedef uint8_t rb_code_t;
+#define ISEQ_OPCODE_WIDTH 2u
 typedef unsigned long rb_num_t;
 typedef   signed long rb_snum_t;
 
@@ -395,7 +398,6 @@ struct rb_iseq_variable {
     VALUE script_lines;
     VALUE coverage;
     VALUE pc2branchindex;
-    VALUE *original_iseq;
     const struct rb_iseq_struct *mandatory_only_iseq;
 };
 
@@ -427,80 +429,40 @@ struct iseq_insn_info_entry {
     rb_iseq_events_t events;
 };
 
+/* see rb_iseq_insn_info_setup() for what follows */
 struct iseq_insn_info {
-    unsigned int size;
+    unsigned int size; /* of entries */
+    unsigned int stream_size;
     unsigned int node_ids_size;
-    struct iseq_insn_info_entry entries[FLEX_ARY_LEN];
-// Followed by:
-//  uint8_t node_ids[node_ids_size];
-//  struct succ_index_table index;
 };
 
-#if OPT_DIRECT_THREADED_CODE
-/* An instruction slot keeps the encoded instruction (a handler offset, see
- * TC_BASE_LABEL) in its low 32 bits; the high bits are free for other data. */
-#define VM_INSN_ENCODED_MASK ((VALUE)UINT32_MAX)
-static inline VALUE
-vm_insn_unpack_insn(VALUE slot)
+/* Every INSN_INFO_CHECKPOINT-th entry can be decoded from here. */
+#define INSN_INFO_CHECKPOINT 16
+
+struct iseq_insn_info_checkpoint {
+    uint32_t pos;    /* of this entry */
+    int32_t line;    /* of this entry */
+    uint32_t offset; /* of this entry's record in the stream */
+};
+
+static inline unsigned int
+iseq_insn_info_checkpoint_count(unsigned int size)
 {
-    return slot & VM_INSN_ENCODED_MASK;
+    return size ? (size - 1) / INSN_INFO_CHECKPOINT : 0;
 }
 
-static inline VALUE
-vm_insn_repack_insn(VALUE slot, VALUE insn)
+static inline struct iseq_insn_info_checkpoint *
+iseq_insn_info_checkpoints(const struct iseq_insn_info *info)
 {
-    RUBY_ASSERT((insn & ~VM_INSN_ENCODED_MASK) == 0);
-    return (slot & ~VM_INSN_ENCODED_MASK) | insn;
-}
-#else
-static inline VALUE
-vm_insn_unpack_insn(VALUE slot)
-{
-    return slot;
+    return (struct iseq_insn_info_checkpoint *)(info + 1);
 }
 
-static inline VALUE
-vm_insn_repack_insn(VALUE slot, VALUE insn)
+static inline uint8_t *
+iseq_insn_info_stream(const struct iseq_insn_info *info)
 {
-    return insn;
-}
-#endif
-
-#if !(OPT_DIRECT_THREADED_CODE && SIZEOF_VALUE >= 8)
-# undef VM_INSN_INLINE_INFO
-# define VM_INSN_INLINE_INFO 0
-#elif !defined(VM_INSN_INLINE_INFO)
-# define VM_INSN_INLINE_INFO 1
-#endif
-
-#if VM_INSN_INLINE_INFO
-/* When the iseq's insns_info_packed is set, the high bits of each opcode slot
- * hold the instruction's events and the line of the previous instruction (slot
- * 0 holds the line of the last one) relative to the iseq's first_lineno, see
- * rb_iseq_insn_info_setup(). */
-#define VM_INSN_EVENTS_SHIFT 32
-#define VM_INSN_LINENO_SHIFT 48
-
-static inline VALUE
-vm_insn_pack(VALUE insn, rb_iseq_events_t events, int16_t prev_lineno_delta)
-{
-    RUBY_ASSERT((insn & ~VM_INSN_ENCODED_MASK) == 0);
-    return insn | ((VALUE)events << VM_INSN_EVENTS_SHIFT) |
-        ((VALUE)prev_lineno_delta << VM_INSN_LINENO_SHIFT);
+    return (uint8_t *)(iseq_insn_info_checkpoints(info) + iseq_insn_info_checkpoint_count(info->size));
 }
 
-static inline rb_iseq_events_t
-vm_insn_unpack_events(VALUE slot)
-{
-    return (rb_iseq_events_t)(slot >> VM_INSN_EVENTS_SHIFT);
-}
-
-static inline int16_t
-vm_insn_unpack_prev_lineno_delta(VALUE slot)
-{
-    return (SIGNED_VALUE)slot >> VM_INSN_LINENO_SHIFT;
-}
-#endif
 
 struct rb_iseq_param_flags {
     bool has_lead   : 1;
@@ -575,7 +537,9 @@ struct rb_iseq_constant_body {
     // Function pointer for JIT code on jit_exec(), kept here to avoid a pointer chase into rb_iseq_jit_data.
     rb_jit_func_t jit_entry;
 #endif
-    VALUE *iseq_encoded; /* preceded by the `opt_table`, see iseq_param_opt_table(), and followed by the mark bits, see ISEQ_MARK_BITS() */
+    /* Variable length code, preceded by the `opt_table`, literals and inline
+     * caches in one block of the iseq heap, see iseq_code.h */
+    rb_code_t *iseq_encoded;
     unsigned int stack_max; /* for stack overflow check */
     unsigned int local_table_size;
 
@@ -610,36 +574,25 @@ struct rb_iseq_constant_body {
 
     rb_iseq_location_t location;
 
-    union {
-        const struct iseq_insn_info *info; /* !insns_info_packed, must be freed */
-        const uint8_t *node_ids;           /* insns_info_packed, must be freed */
-        uint8_t bytes[sizeof(void *)];     /* indexed by node_ids_inline_size */
-    } insns_info;
+    struct iseq_insn_info *insns_info; /* lines, events and node ids */
 
     union {
         uint8_t *list;
         uint8_t single[sizeof(uint8_t *)];
     } lvar_states;
 
-    /* catch table */
-    struct iseq_catch_table *catch_table;
-
-    void *is_entries; /* [ TS_IVC | TS_IC | TS_ICVARC ], see ISEQ_IS_IVC_ENTRIES() */
-    struct rb_call_data *call_data; //struct rb_call_data calls[ci_size];
 
     struct rb_iseq_variable *variable;
 
     BITFIELD(enum rb_iseq_type, type, 5);
     bool prism : 1; // ISEQ was generated from prism compiler
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
-    bool insns_info_packed : 1; // lines and events are in iseq_encoded, see VM_INSN_INLINE_INFO
 
     unsigned char builtin_attrs; // Union of rb_builtin_attr
 
     bool accesses_outer_variables : 1; // see rb_iseq_outer_variables()
-    unsigned char node_ids_inline_size : 4; // 0 when the node id stream is out of line
     bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
-    bool has_mark_bits : 1; // see ISEQ_MARK_BITS()
+    bool has_catch_table : 1; // the code block has a slot for it
 
     /* Read with iseq_body_iseq_size() and friends. If any size doesn't fit, all of them are
      * in the tail of variable instead. */
@@ -735,7 +688,7 @@ iseq_body_ci_size(const struct rb_iseq_constant_body *body)
 /* [ TS_IVC | TS_IC | TS_ICVARC ], each kind packed at its own entry size.
  * IVC goes first as it is the only kind that may need 8B alignment on 32-bit.
  * ICVARC goes last as it is rare: no other kind's offset depends on its count. */
-#define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)(body)->is_entries)
+#define ISEQ_IS_IVC_ENTRIES(body) ((struct iseq_inline_iv_cache_entry *)ISEQ_IS_ENTRIES(body))
 #define ISEQ_IS_IC_ENTRIES(body) \
     ((struct iseq_inline_constant_cache *)(ISEQ_IS_IVC_ENTRIES(body) + iseq_body_ivc_size(body)))
 #define ISEQ_IS_ICVARC_ENTRIES(body) \
@@ -785,6 +738,77 @@ static inline int
 iseq_param_opt_num(const struct rb_iseq_constant_body *body)
 {
     return iseq_param_ext_p(body) ? iseq_param_ext(body)->opt_num : body->param.packed.opt_num;
+}
+
+/* What sits just before the code of an iseq, see iseq_code.h */
+struct rb_iseq_code_header {
+    VALUE *literals;            /* object literals */
+    uint32_t literal_count;     /* of object literals */
+    uint32_t prefix_size;       /* bytes from the start of the block to the code */
+};
+
+/* Valid once body->iseq_encoded is set. */
+static inline struct rb_iseq_code_header *
+rb_iseq_code_header(const struct rb_iseq_constant_body *body)
+{
+    int opt_num = iseq_param_opt_num(body);
+    size_t opt_size = opt_num > 0 ? (size_t)opt_num + 1 : 0;
+    return (struct rb_iseq_code_header *)((VALUE *)body->iseq_encoded - opt_size) - 1;
+}
+
+static inline void *
+rb_iseq_code_block(const struct rb_iseq_constant_body *body)
+{
+    return body->iseq_encoded - rb_iseq_code_header(body)->prefix_size;
+}
+
+/* Where the inline caches are in the code block: after the catch table slot. */
+static inline size_t
+ISEQ_IS_OFFSET(const struct rb_iseq_constant_body *body)
+{
+    return body->has_catch_table ? sizeof(VALUE) : 0;
+}
+
+/* The inline caches.  NULL if there are none. */
+static inline void *
+ISEQ_IS_ENTRIES(const struct rb_iseq_constant_body *body)
+{
+    if (!body->iseq_encoded || !ISEQ_IS_SIZE(body)) return NULL;
+    return (char *)rb_iseq_code_block(body) + ISEQ_IS_OFFSET(body);
+}
+
+/* The call data follows the inline caches.  NULL if there is none. */
+static inline struct rb_call_data *
+ISEQ_CALL_DATA(const struct rb_iseq_constant_body *body)
+{
+    if (!body->iseq_encoded || !iseq_body_ci_size(body)) return NULL;
+    size_t offset = ISEQ_IS_OFFSET(body) + ((ISEQ_IS_BYTESIZE(body) + 7) & ~(size_t)7);
+    return (struct rb_call_data *)((char *)rb_iseq_code_block(body) + offset);
+}
+
+/* Iseqs with a catch table have a slot for it at the start of the code block. */
+static inline struct iseq_catch_table **
+rb_iseq_catch_table_slot(const struct rb_iseq_constant_body *body)
+{
+    return (struct iseq_catch_table **)rb_iseq_code_block(body);
+}
+
+static inline struct iseq_catch_table *
+rb_iseq_catch_table(const struct rb_iseq_constant_body *body)
+{
+    if (!body->has_catch_table || !body->iseq_encoded) return NULL;
+    return *rb_iseq_catch_table_slot(body);
+}
+
+static inline void
+rb_iseq_catch_table_set(struct rb_iseq_constant_body *body, struct iseq_catch_table *table)
+{
+    if (body->has_catch_table && body->iseq_encoded) {
+        *rb_iseq_catch_table_slot(body) = table;
+    }
+    else if (table) {
+        rb_bug("no slot for the catch table");
+    }
 }
 
 static inline int
@@ -840,7 +864,7 @@ static inline const VALUE *
 iseq_param_opt_table(const struct rb_iseq_constant_body *body)
 {
     unsigned int size = iseq_opt_table_size(body);
-    return size ? body->iseq_encoded - size : NULL;
+    return size ? (const VALUE *)body->iseq_encoded - size : NULL;
 }
 
 /* NULL unless the keyword parameters are stored out of line. */
@@ -1311,7 +1335,7 @@ struct rb_block {
 };
 
 typedef struct rb_control_frame_struct {
-    const VALUE *pc;        // cfp[0]
+    const rb_code_t *pc;    // cfp[0]
     VALUE *sp;              // cfp[1]
     const rb_iseq_t *_iseq; // cfp[2] -- use CFP_ISEQ(cfp) to read
     VALUE self;             // cfp[3] / block[0]
@@ -1693,7 +1717,7 @@ rb_iseq_t *rb_iseq_new_with_callback(const struct rb_iseq_new_with_callback_call
     const rb_iseq_t *parent, enum rb_iseq_type, const rb_compile_option_t*);
 
 VALUE rb_iseq_disasm(const rb_iseq_t *iseq);
-int rb_iseq_disasm_insn(VALUE str, const VALUE *iseqval, size_t pos, const rb_iseq_t *iseq, VALUE child);
+int rb_iseq_disasm_insn(VALUE str, const rb_iseq_t *iseq, size_t pos, VALUE child);
 
 VALUE rb_iseq_coverage(const rb_iseq_t *iseq);
 
@@ -2413,7 +2437,7 @@ VALUE rb_proc_dup_0(VALUE self);
 
 /* for debug */
 extern bool rb_vmdebug_stack_dump_raw(const rb_execution_context_t *ec, const rb_control_frame_t *cfp, FILE *);
-extern bool rb_vmdebug_debug_print_pre(const rb_execution_context_t *ec, const rb_control_frame_t *cfp, const VALUE *_pc, FILE *);
+extern bool rb_vmdebug_debug_print_pre(const rb_execution_context_t *ec, const rb_control_frame_t *cfp, const rb_code_t *_pc, FILE *);
 extern bool rb_vmdebug_debug_print_post(const rb_execution_context_t *ec, const rb_control_frame_t *cfp, FILE *);
 
 #define SDR() rb_vmdebug_stack_dump_raw(GET_EC(), GET_EC()->cfp, stderr)

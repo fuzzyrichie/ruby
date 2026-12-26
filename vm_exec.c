@@ -40,29 +40,33 @@ static void vm_analysis_insn(int insn);
 #endif
 /* #define DECL_SC_REG(r, reg) VALUE reg_##r */
 
+#if USE_YJIT || USE_ZJIT
+# error the JIT compilers do not support variable length instructions, configure with --disable-yjit --disable-zjit
+#endif
+
 #if !OPT_CALL_THREADED_CODE
 static VALUE
 vm_exec_core(rb_execution_context_t *ec)
 {
 #if defined(__GNUC__) && defined(__i386__)
-    DECL_SC_REG(const VALUE *, pc, "di");
+    DECL_SC_REG(const rb_code_t *, pc, "di");
     DECL_SC_REG(rb_control_frame_t *, cfp, "si");
 
 #elif defined(__GNUC__) && defined(__x86_64__)
-    DECL_SC_REG(const VALUE *, pc, "14");
+    DECL_SC_REG(const rb_code_t *, pc, "14");
     DECL_SC_REG(rb_control_frame_t *, cfp, "15");
 
 #elif defined(__GNUC__) && (defined(__powerpc64__) || defined(__POWERPC__))
-    DECL_SC_REG(const VALUE *, pc, "14");
+    DECL_SC_REG(const rb_code_t *, pc, "14");
     DECL_SC_REG(rb_control_frame_t *, cfp, "15");
 
 #elif defined(__GNUC__) && defined(__aarch64__)
-    DECL_SC_REG(const VALUE *, pc, "19");
+    DECL_SC_REG(const rb_code_t *, pc, "19");
     DECL_SC_REG(rb_control_frame_t *, cfp, "20");
 
 #else
     register rb_control_frame_t *reg_cfp;
-    const VALUE *reg_pc;
+    const rb_code_t *reg_pc;
 
 #endif
 
@@ -80,15 +84,13 @@ vm_exec_core(rb_execution_context_t *ec)
 #undef  SET_PC
 #define SET_PC(x) (reg_cfp->pc = VM_REG_PC = (x))
 
-#if OPT_TOKEN_THREADED_CODE || OPT_DIRECT_THREADED_CODE
 #include "vmtc.inc"
-    if (UNLIKELY(ec == 0)) {
 #if OPT_DIRECT_THREADED_CODE
+    if (UNLIKELY(ec == 0)) {
         return (VALUE)insns_offset_table;
-#else
-        return (VALUE)insns_address_table;
-#endif
     }
+    /* what opcodes are offsets from */
+    const char *const insn_base = (const char *)TC_BASE_ADDRESS + rb_iseq_opcode_bias;
 #endif
     reg_cfp = ec->cfp;
     reg_pc = reg_cfp->pc;
@@ -106,25 +108,10 @@ vm_exec_core(rb_execution_context_t *ec)
 }
 
 #if OPT_DIRECT_THREADED_CODE
-const void **
-rb_vm_get_insns_address_table(void)
+const int *
+rb_vm_insn_offset_table(void)
 {
-    static const void *encoded_insns[VM_INSTRUCTION_SIZE];
-
-    if (!encoded_insns[0]) {
-        const int *offsets = (const int *)vm_exec_core(0);
-        for (int i = 0; i < VM_INSTRUCTION_SIZE; i++) {
-            if (offsets[i] == 0) rb_bug("instruction %d handler is at the dispatch base", i);
-            encoded_insns[i] = (const void *)vm_insn_unpack_insn((VALUE)offsets[i]);
-        }
-    }
-    return encoded_insns;
-}
-#else
-const void **
-rb_vm_get_insns_address_table(void)
-{
-    return (const void **)vm_exec_core(0);
+    return (const int *)vm_exec_core(0);
 }
 #endif
 

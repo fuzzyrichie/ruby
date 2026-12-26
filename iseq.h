@@ -19,18 +19,6 @@ RUBY_EXTERN const int ruby_api_version[];
 #define ISEQ_MAJOR_VERSION ((unsigned int)ruby_api_version[0])
 #define ISEQ_MINOR_VERSION ((unsigned int)ruby_api_version[1])
 
-#define ISEQ_MBITS_SIZE sizeof(iseq_bits_t)
-#define ISEQ_MBITS_BITLENGTH (ISEQ_MBITS_SIZE * CHAR_BIT)
-#define ISEQ_MBITS_SET(buf, i) (buf[(i) / ISEQ_MBITS_BITLENGTH] |= ((iseq_bits_t)1 << ((i) % ISEQ_MBITS_BITLENGTH)))
-#define ISEQ_MBITS_SET_P(buf, i) ((buf[(i) / ISEQ_MBITS_BITLENGTH] >> ((i) % ISEQ_MBITS_BITLENGTH)) & 0x1)
-#define ISEQ_MBITS_BUFLEN(size) roomof(size, ISEQ_MBITS_BITLENGTH)
-
-static inline iseq_bits_t *
-ISEQ_MARK_BITS(const struct rb_iseq_constant_body *body)
-{
-    return body->has_mark_bits ? (iseq_bits_t *)(body->iseq_encoded + iseq_body_iseq_size(body)) : NULL;
-}
-
 #define ISEQ_LVAR_STATE_BITS 2
 #define ISEQ_LVAR_STATES_PER_BYTE (CHAR_BIT / ISEQ_LVAR_STATE_BITS)
 #define ISEQ_LVAR_STATES_BUFLEN(size) roomof(size, ISEQ_LVAR_STATES_PER_BYTE)
@@ -114,13 +102,6 @@ ISEQ_BODY_VARIABLE_FLIP_CNT(const rb_iseq_t *iseq)
     return v ? v->flip_count : 0;
 }
 
-static inline VALUE *
-ISEQ_BODY_VARIABLE_ORIGINAL_ISEQ(const rb_iseq_t *iseq)
-{
-    struct rb_iseq_variable *v = ISEQ_BODY_VARIABLE(iseq);
-    return v ? v->original_iseq : NULL;
-}
-
 static inline const rb_iseq_t *
 ISEQ_BODY_VARIABLE_MANDATORY_ONLY_ISEQ(const rb_iseq_t *iseq)
 {
@@ -150,25 +131,11 @@ void rb_iseq_set_cache_sizes(rb_iseq_t *iseq, unsigned int ic_size, unsigned int
 
 #define ISEQ_FLIP_CNT(iseq)             ISEQ_BODY_VARIABLE_FLIP_CNT(iseq)
 #define ISEQ_FLIP_CNT_INCREMENT(iseq)   rb_iseq_flip_cnt_increment(iseq)
-#define ISEQ_ORIGINAL_ISEQ(iseq)        ISEQ_BODY_VARIABLE_ORIGINAL_ISEQ(iseq)
 #define ISEQ_MANDATORY_ONLY_ISEQ(iseq)  ISEQ_BODY_VARIABLE_MANDATORY_ONLY_ISEQ(iseq)
 
 #define ISEQ_FROZEN_STRING_LITERAL_ENABLED 1
 #define ISEQ_FROZEN_STRING_LITERAL_DISABLED 0
 #define ISEQ_FROZEN_STRING_LITERAL_UNSET -1
-
-static inline void
-ISEQ_ORIGINAL_ISEQ_CLEAR(const rb_iseq_t *iseq)
-{
-    struct rb_iseq_variable *v = ISEQ_BODY_VARIABLE(iseq);
-    if (v) {
-        VALUE *ptr = v->original_iseq;
-        if (ptr) {
-            v->original_iseq = NULL;
-            SIZED_FREE_N(ptr, iseq_body_iseq_size(ISEQ_BODY(iseq)));
-        }
-    }
-}
 
 #define ISEQ_TRACE_EVENTS (RUBY_EVENT_LINE  | \
                            RUBY_EVENT_CLASS | \
@@ -251,10 +218,6 @@ struct iseq_compile_data {
     const VALUE err_info;
     const VALUE catch_table_ary;	/* Array */
 
-    /* Mirror fields from ISEQ_BODY so they are accessible during iseq setup */
-    unsigned int iseq_size;
-    VALUE *iseq_encoded; /* half-encoded iseq (insn addr and operands), NULL unless it has mark bits */
-
     /* GC is not needed */
     struct iseq_label_data *start_label;
     struct iseq_label_data *end_label;
@@ -288,6 +251,7 @@ struct iseq_compile_data {
     const struct rb_builtin_function *builtin_function_table;
     const NODE *root_node;
     bool catch_except_p; // If a frame of this ISeq may catch exception, set true.
+    bool has_throw; // If there is a throw instruction.
 #if OPT_SUPPORT_JOKE
     st_table *labels_table;
 #endif
@@ -331,6 +295,7 @@ iseq_imemo_alloc(void)
 
 VALUE rb_iseq_ibf_dump(const rb_iseq_t *iseq, VALUE opt);
 void rb_ibf_load_iseq_complete(rb_iseq_t *iseq);
+void rb_iseq_compact(rb_iseq_t *iseq);
 const rb_iseq_t *rb_iseq_ibf_load(VALUE str, VALUE fname, VALUE path);
 const rb_iseq_t *rb_iseq_ibf_load_bytes(const char *cstr, size_t, VALUE, VALUE);
 VALUE rb_iseq_ibf_load_extra_data(VALUE str);
@@ -343,17 +308,12 @@ const rb_iseq_t *rb_iseq_compile_iseq(VALUE str, VALUE fname);
 int rb_iseq_opt_frozen_string_literal(void);
 rb_hook_list_t *rb_iseq_local_hooks(const rb_iseq_t *iseq, rb_ractor_t *r, bool create);
 
-int rb_vm_insn_addr2opcode(const void *addr);
 
 RUBY_SYMBOL_EXPORT_BEGIN
 
 /* compile.c */
 VALUE rb_iseq_compile_node(rb_iseq_t *iseq, const NODE *node);
 VALUE rb_iseq_compile_callback(rb_iseq_t *iseq, const struct rb_iseq_new_with_callback_callback_func * ifunc);
-VALUE *rb_iseq_original_iseq(const rb_iseq_t *iseq);
-VALUE *rb_iseq_encoded_alloc(const struct rb_iseq_constant_body *body, unsigned int iseq_size, bool mark_bits);
-void rb_iseq_encoded_free(const struct rb_iseq_constant_body *body, VALUE *iseq_encoded, unsigned int iseq_size, bool mark_bits);
-VALUE *rb_iseq_encoded_add_mark_bits(struct rb_iseq_constant_body *body);
 ID *rb_iseq_local_table_alloc(unsigned int size, unsigned int kw_default_values_size);
 void rb_iseq_local_table_reserve_kw_default_values(struct rb_iseq_constant_body *body, unsigned int kw_default_values_size);
 void rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc,
@@ -410,51 +370,20 @@ void rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct is
                              const uint8_t *node_ids, unsigned int node_ids_size);
 struct iseq_insn_info_entry rb_iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos);
 int rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos);
-
-static inline const uint8_t *
-rb_iseq_insn_info_node_ids(const struct iseq_insn_info *info)
-{
-    return (const uint8_t *)(info->entries + info->size);
-}
-
-#define ISEQ_NODE_IDS_INLINE_MAX sizeof(void *)
-
-static inline bool
-rb_iseq_node_ids_inline_p(const struct rb_iseq_constant_body *body)
-{
-    return body->node_ids_inline_size != 0;
-}
+int rb_vm_insn_decode(const VALUE opcode);
 
 /* Returns the node id stream (one zigzag varint delta per instruction). */
 static inline const uint8_t *
 rb_iseq_node_ids(const struct rb_iseq_constant_body *body, unsigned int *size)
 {
-    if (!body->insns_info_packed) {
-        const struct iseq_insn_info *const info = body->insns_info.info;
-        if (info) {
-            *size = info->node_ids_size;
-            return rb_iseq_insn_info_node_ids(info);
-        }
-        else { /* an iseq without instructions has no insns_info */
-            *size = 0;
-            return (const uint8_t *)"";
-        }
+    const struct iseq_insn_info *const info = body->insns_info;
+    if (!info) { /* an iseq without instructions has no insns_info */
+        *size = 0;
+        return (const uint8_t *)"";
     }
-    if (rb_iseq_node_ids_inline_p(body)) {
-        *size = body->node_ids_inline_size;
-        return body->insns_info.bytes;
-    }
-
-    const uint8_t *ptr = body->insns_info.node_ids;
-    unsigned int len = 0, shift = 0;
-    uint8_t byte;
-    do {
-        byte = *ptr++;
-        len |= (unsigned int)(byte & 0x7f) << shift;
-        shift += 7;
-    } while (byte & 0x80);
-    *size = len;
-    return ptr;
+    *size = info->node_ids_size;
+    /* the node ids come last in the block */
+    return (const uint8_t *)(iseq_insn_info_stream(info) + info->stream_size);
 }
 
 /*
@@ -546,7 +475,6 @@ VALUE rb_iseq_local_variables(const rb_iseq_t *iseq);
 attr_index_t rb_estimate_iv_count(VALUE klass, const rb_iseq_t * initialize_iseq);
 struct rb_id_table rb_iseq_outer_variables(const rb_iseq_t *iseq);
 
-void rb_free_encoded_insn_data(void);
 
 RUBY_SYMBOL_EXPORT_END
 

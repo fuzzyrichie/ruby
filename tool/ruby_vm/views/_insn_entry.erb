@@ -20,8 +20,15 @@ INSN_ENTRY(<%= insn.name %>)
 <%= render_c_expr konst -%>
 % end
 %
+% unless insn.operands.empty?
+    const rb_code_t *operand_pc = GET_PC() + ISEQ_OPCODE_WIDTH;
+% end
 % insn.operands.each_with_index do |ope, i|
-    <%= ope[:decl] %> = (<%= ope[:type] %>)GET_OPERAND(<%= i + 1 %>);
+%   if i == insn.operands.size - 1
+    /* where CALL_SIMPLE_METHOD() restarts: the last operand is its CALL_DATA */
+    const rb_code_t *const MAYBE_UNUSED(simple_send_pc) = operand_pc - ISEQ_OPCODE_WIDTH;
+%   end
+    <%= ope[:decl] %> = <%= insn.decode_operand(ope, 'operand_pc') %>;
 % end
 #   define INSN_ATTR(x) <%= insn.call_attribute(' ## x ## ') %>
     const bool MAYBE_UNUSED(leaf) = INSN_ATTR(leaf);
@@ -35,7 +42,7 @@ INSN_ENTRY(<%= insn.name %>)
 % end
 
     /* ### Instruction preambles. ### */
-    ADD_PC(INSN_ATTR(width));
+    SET_PC(<%= insn.operands.empty? ? 'GET_PC() + ISEQ_OPCODE_WIDTH' : 'operand_pc' %>);
 % if insn.handles_sp?
     POPN(INSN_ATTR(popn));
 % end

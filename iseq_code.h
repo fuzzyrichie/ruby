@@ -1,0 +1,329 @@
+#ifndef RUBY_ISEQ_CODE_H
+#define RUBY_ISEQ_CODE_H 1
+/**********************************************************************
+
+  iseq_code.h - the variable length instruction encoding
+
+  An instruction is a two byte opcode followed by its operands.  With direct
+  threaded code the opcode is where the instruction's handler is, as a signed
+  offset from a base chosen at boot, so that dispatching needs no table.
+  Otherwise it is the instruction's number.
+
+  The width of
+  an operand is fixed by its type, so that the interpreter does not have to
+  discover it:
+
+      rb_num_t, lindex_t    1 byte
+      everything else       2 bytes, native endian
+
+  A value which does not fit is replaced by all ones, followed by the value in
+  8 bytes.  Such escapes are rare, so the check for one is predictable.
+
+  What the integer means depends on the operand type:
+
+      rb_num_t, lindex_t   the value
+      OFFSET               signed, in bytes from the next instruction
+      VALUE, ISEQ          bit 0 set: the rest is the signed VALUE of a
+                           special constant; clear: the rest locates a
+                           literal slot
+      ID, CDHASH, builtin, locates a literal slot
+      funcptr
+      inline caches,       locates the cache
+      CALL_DATA
+
+  Locations are PC relative, like x86-64's RIP relative addressing: they give
+  the number of bytes from the target to the operand itself.  The literals and
+  caches precede the code in the same block, so the distance is positive and
+  the code needs no relocation.
+
+  The block of an iseq, from low to high addresses:
+
+      catch table pointer  only when body->has_catch_table
+      inline caches        ISEQ_IS_ENTRIES()
+      call data            ISEQ_CALL_DATA()
+      raw literals         IDs and C pointers
+      object literals      marked by the GC
+      struct rb_iseq_code_header
+      opt_table            (opt_num + 1) VALUEs
+      code                 body->iseq_encoded
+
+**********************************************************************/
+#include "vm_core.h"
+#include "vm_callinfo.h"
+#include "iseq.h"
+#include "iseq_heap.h"
+
+/* decoding */
+
+/* For reading unaligned values from the code.  memcpy is a macro for a wrapper
+ * function here, which GCC does not always inline into vm_exec_core. */
+#ifdef __GNUC__
+# define ISEQ_LOAD(to, from) __builtin_memcpy(&(to), (from), sizeof(to))
+#else
+# define ISEQ_LOAD(to, from) memcpy(&(to), (from), sizeof(to))
+#endif
+
+#if OPT_CALL_THREADED_CODE
+# error variable length instructions do not support call threaded code
+#endif
+
+#if OPT_DIRECT_THREADED_CODE
+/* The offsets vm_exec_core's handlers have from its dispatch base label. */
+const int *rb_vm_insn_offset_table(void);
+extern int rb_iseq_opcode_bias;           /* from that label to what opcodes count from */
+extern int16_t rb_iseq_insn_opcode[256];  /* instruction to opcode */
+extern uint8_t rb_iseq_opcode_insn[0x10000]; /* opcode to instruction */
+#endif
+
+/* The opcode at pc, as it is in the code. */
+static inline int
+rb_iseq_opcode(const rb_code_t *pc)
+{
+    int16_t opcode;
+    ISEQ_LOAD(opcode, pc);
+    return opcode;
+}
+
+/* The instruction at pc, which may be a trace instruction. */
+static inline int
+rb_iseq_insn_at(const rb_code_t *pc)
+{
+#if OPT_DIRECT_THREADED_CODE
+    return rb_iseq_opcode_insn[(uint16_t)rb_iseq_opcode(pc)];
+#else
+    return rb_iseq_opcode(pc);
+#endif
+}
+
+static inline void
+rb_iseq_insn_write(rb_code_t *pc, int insn)
+{
+#if OPT_DIRECT_THREADED_CODE
+    const int16_t opcode = rb_iseq_insn_opcode[insn];
+#else
+    const int16_t opcode = (int16_t)insn;
+#endif
+    memcpy(pc, &opcode, sizeof(opcode));
+}
+
+/* Widths of the two operand classes, and what an escape adds. */
+#define ISEQ_NUM_WIDTH 1u
+#define ISEQ_WORD_WIDTH 2u
+#define ISEQ_ESCAPE_WIDTH 8u
+
+/* Keeps the test for an escape a branch.  As a conditional select, the next PC
+ * would wait for the operand to be loaded; as a branch which is practically
+ * never taken, the CPU runs ahead. */
+#ifdef __GNUC__
+# define ISEQ_KEEP_BRANCH() __asm__ __volatile__("")
+#else
+# define ISEQ_KEEP_BRANCH() ((void)0)
+#endif
+
+/* A variable length integer, as used by the insns info stream:
+ *
+ *     0xxxxxxx                      1 byte,   7 bit value
+ *     10xxxxxx  + 1 byte            2 bytes, 14 bit value
+ *     110xxxxx  + 3 bytes           4 bytes, 29 bit value
+ *     111xxxxx  + 8 bytes           9 bytes, 64 bit value
+ */
+static ALWAYS_INLINE(uint64_t rb_code_uint(const rb_code_t **ptr));
+static inline uint64_t
+rb_code_uint(const rb_code_t **ptr)
+{
+    const rb_code_t *p = *ptr;
+    uint64_t v = p[0];
+
+    if (LIKELY(v < 0x80)) {
+        *ptr = p + 1;
+    }
+    else if (v < 0xc0) {
+        v = ((v & 0x3f) << 8) | p[1];
+        *ptr = p + 2;
+    }
+    else if (v < 0xe0) {
+        v = ((v & 0x1f) << 24) | ((uint64_t)p[1] << 16) | ((uint64_t)p[2] << 8) | p[3];
+        *ptr = p + 4;
+    }
+    else {
+        ISEQ_LOAD(v, p + 1);
+        *ptr = p + 9;
+    }
+    return v;
+}
+
+/* A one byte operand. */
+static ALWAYS_INLINE(uint64_t rb_code_num(const rb_code_t **ptr));
+static inline uint64_t
+rb_code_num(const rb_code_t **ptr)
+{
+    const rb_code_t *p = *ptr;
+    uint64_t v = p[0];
+
+    if (LIKELY(v != UINT8_MAX)) {
+        *ptr = p + ISEQ_NUM_WIDTH;
+    }
+    else {
+        ISEQ_KEEP_BRANCH();
+        ISEQ_LOAD(v, p + ISEQ_NUM_WIDTH);
+        *ptr = p + ISEQ_NUM_WIDTH + ISEQ_ESCAPE_WIDTH;
+    }
+    return v;
+}
+
+/* A two byte operand. */
+static ALWAYS_INLINE(uint64_t rb_code_word(const rb_code_t **ptr));
+static inline uint64_t
+rb_code_word(const rb_code_t **ptr)
+{
+    const rb_code_t *p = *ptr;
+    uint16_t w;
+    ISEQ_LOAD(w, p);
+    uint64_t v = w;
+
+    if (LIKELY(v != UINT16_MAX)) {
+        *ptr = p + ISEQ_WORD_WIDTH;
+    }
+    else {
+        ISEQ_KEEP_BRANCH();
+        ISEQ_LOAD(v, p + ISEQ_WORD_WIDTH);
+        *ptr = p + ISEQ_WORD_WIDTH + ISEQ_ESCAPE_WIDTH;
+    }
+    return v;
+}
+
+/* Length of the operand of the given width starting at p. */
+static inline unsigned int
+rb_code_operand_len(const rb_code_t *p, unsigned int width)
+{
+    bool escaped = p[0] == UINT8_MAX && (width == ISEQ_NUM_WIDTH || p[1] == UINT8_MAX);
+    return escaped ? width + ISEQ_ESCAPE_WIDTH : width;
+}
+
+/* A signed two byte operand, so that decoding it is a sign extension.  All
+ * ones is the escape, which makes -1 one of the values needing it. */
+static ALWAYS_INLINE(int64_t rb_code_sint(const rb_code_t **ptr));
+static inline int64_t
+rb_code_sint(const rb_code_t **ptr)
+{
+    const rb_code_t *p = *ptr;
+    uint16_t w;
+    ISEQ_LOAD(w, p);
+
+    if (LIKELY(w != UINT16_MAX)) {
+        *ptr = p + ISEQ_WORD_WIDTH;
+        return (int16_t)w;
+    }
+    else {
+        ISEQ_KEEP_BRANCH();
+        int64_t v;
+        ISEQ_LOAD(v, p + ISEQ_WORD_WIDTH);
+        *ptr = p + ISEQ_WORD_WIDTH + ISEQ_ESCAPE_WIDTH;
+        return v;
+    }
+}
+
+static ALWAYS_INLINE(void *rb_code_ref(const rb_code_t **ptr));
+static inline void *
+rb_code_ref(const rb_code_t **ptr)
+{
+    const rb_code_t *at = *ptr;
+    uint64_t distance = rb_code_word(ptr);
+    return (void *)(at - distance);
+}
+
+static ALWAYS_INLINE(VALUE rb_code_literal(const rb_code_t **ptr));
+static inline VALUE
+rb_code_literal(const rb_code_t **ptr)
+{
+    return *(const VALUE *)rb_code_ref(ptr);
+}
+
+static ALWAYS_INLINE(VALUE rb_code_value(const rb_code_t **ptr));
+static inline VALUE
+rb_code_value(const rb_code_t **ptr)
+{
+    const rb_code_t *at = *ptr;
+    uint64_t v = rb_code_word(ptr);
+    /* Inline values are never escaped, so the low 16 bits hold all of them. */
+    if (v & 1) return (VALUE)(SIGNED_VALUE)((int16_t)v >> 1);
+    return *(const VALUE *)(at - (v >> 1));
+}
+
+/* Length in bytes of the instruction at pc. */
+unsigned int rb_iseq_insn_bytesize(const rb_code_t *pc);
+/* The same when the opcode at pc is not there, and insn is what it is. */
+unsigned int rb_iseq_insn_bytesize_as(const rb_code_t *pc, int insn);
+/* The literal slot operand n refers to, NULL for an inline special constant.
+ * n must be a VALUE, ISEQ, CDHASH, ID, builtin or funcptr operand. */
+const VALUE *rb_iseq_literal_slot(const rb_code_t *pc, int n);
+/* The first raw literal slot; they end where the object literals begin. */
+const VALUE *rb_iseq_raw_literals(const struct rb_iseq_constant_body *body);
+/* Allocate a code block around already encoded code, setting body->iseq_encoded.
+ * The opcodes are the caller's to write. */
+void rb_iseq_code_restore(const rb_iseq_t *iseq,
+                          const VALUE *raw, unsigned int raw_count,
+                          const VALUE *objects, unsigned int object_count,
+                          const void *code, unsigned int code_size);
+/* Operand n of the instruction at pc, as the value the instruction sees. */
+VALUE rb_iseq_operand(const rb_code_t *pc, int n);
+
+/* The bare instruction at pc, whether or not it is traced. */
+static inline int
+rb_iseq_bare_insn(const rb_code_t *pc)
+{
+    return rb_vm_insn_decode(rb_iseq_insn_at(pc));
+}
+
+/* Where ISEQ_IS_ENTRY() is, relative to ISEQ_IS_ENTRIES(), before that is allocated. */
+static inline size_t
+rb_iseq_is_entry_offset(const struct rb_iseq_constant_body *body, char op_type, unsigned int index)
+{
+    const size_t ivc_bytes = iseq_body_ivc_size(body) * sizeof(struct iseq_inline_iv_cache_entry);
+
+    switch (op_type) {
+      case 'A': /* TS_IVC */
+        return index * sizeof(struct iseq_inline_iv_cache_entry);
+      case 'K': /* TS_IC */
+        return ivc_bytes + index * sizeof(struct iseq_inline_constant_cache);
+      default: /* TS_ICVARC */
+        return ivc_bytes + iseq_body_ic_size(body) * sizeof(struct iseq_inline_constant_cache) +
+            index * sizeof(struct iseq_inline_cvar_cache_entry);
+    }
+}
+
+/* encoding */
+
+enum rb_iseq_literal_kind {
+    ISEQ_LITERAL_RAW,     /* not marked */
+    ISEQ_LITERAL_OBJECT,
+};
+
+struct rb_iseq_builder;
+
+/* max_insns and max_operands bound what will be added. */
+struct rb_iseq_builder *rb_iseq_builder_new(VALUE *tmpbuf, unsigned int max_insns, unsigned int max_operands);
+void rb_iseq_builder_insn(struct rb_iseq_builder *b, int insn);
+/* Operands of the last added instruction, in order. */
+void rb_iseq_builder_uint(struct rb_iseq_builder *b, uint64_t v);
+void rb_iseq_builder_offset(struct rb_iseq_builder *b, int64_t bytes);
+/* a jump to the instruction with this index, resolved by layout */
+void rb_iseq_builder_target(struct rb_iseq_builder *b, unsigned int insn_index);
+/* Equal keys share a literal slot. */
+void rb_iseq_builder_literal(struct rb_iseq_builder *b, enum rb_iseq_literal_kind kind, uintptr_t key, VALUE value);
+/* A VALUE operand, inlined when it can be, otherwise a literal. */
+void rb_iseq_builder_value(struct rb_iseq_builder *b, uintptr_t key, VALUE value);
+void rb_iseq_builder_call_data(struct rb_iseq_builder *b, unsigned int index);
+/* An entry of ISEQ_IS_ENTRIES(), by its byte offset in there. */
+void rb_iseq_builder_is_entry(struct rb_iseq_builder *b, size_t offset);
+
+/* Choose operand widths.  Returns the code size in bytes. */
+unsigned int rb_iseq_builder_layout(struct rb_iseq_builder *b, const struct rb_iseq_constant_body *body);
+/* Byte position of the instruction with this index; index == count gives the code size. */
+unsigned int rb_iseq_builder_position(const struct rb_iseq_builder *b, unsigned int insn_index);
+/* Allocate the block and write it, setting body->iseq_encoded.
+ * The inline caches and call data are left zeroed. */
+void rb_iseq_builder_finish(struct rb_iseq_builder *b, const rb_iseq_t *iseq);
+void rb_iseq_builder_free(struct rb_iseq_builder *b, VALUE *tmpbuf);
+
+#endif /* RUBY_ISEQ_CODE_H */

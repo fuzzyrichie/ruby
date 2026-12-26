@@ -683,7 +683,7 @@ rb_vmdebug_thread_dump_regs(VALUE thval, FILE *errout)
 }
 
 bool
-rb_vmdebug_debug_print_pre(const rb_execution_context_t *ec, const rb_control_frame_t *cfp, const VALUE *_pc, FILE *errout)
+rb_vmdebug_debug_print_pre(const rb_execution_context_t *ec, const rb_control_frame_t *cfp, const rb_code_t *_pc, FILE *errout)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(cfp);
 
@@ -699,9 +699,8 @@ rb_vmdebug_debug_print_pre(const rb_execution_context_t *ec, const rb_control_fr
 
         /* printf("%3"PRIdPTRDIFF" ", VM_CFP_CNT(ec, cfp)); */
         if (pc >= 0) {
-            const VALUE *iseq_original = rb_iseq_original_iseq((rb_iseq_t *)iseq);
 
-            rb_iseq_disasm_insn(0, iseq_original, (size_t)pc, iseq, 0);
+            rb_iseq_disasm_insn(0, iseq, (size_t)pc, 0);
         }
     }
 
