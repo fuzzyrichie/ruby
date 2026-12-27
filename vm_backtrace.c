@@ -50,7 +50,7 @@ calc_pos(const rb_iseq_t *iseq, const rb_code_t *pc, int *lineno, int *node_id)
             return 0;
         }
         if (lineno) *lineno = ISEQ_BODY(iseq)->location.first_lineno;
-        if (node_id) *node_id = ISEQ_BODY(iseq)->location.node_id;
+        if (node_id) *node_id = rb_iseq_body_node_id(ISEQ_BODY(iseq));
         return 1;
     }
     else {
@@ -536,7 +536,7 @@ iseq_from_e_script_p(const rb_iseq_t *iseq, VALUE path, uint64_t source_hash)
         if (ISEQ_BODY(source_iseq)->type == ISEQ_TYPE_MAIN) return true;
     }
 
-    int node_id = ISEQ_BODY(iseq)->location.node_id;
+    int node_id = rb_iseq_body_node_id(ISEQ_BODY(iseq));
     if (node_id == -1) return false;
 
     rb_code_location_t source_location;
@@ -556,8 +556,8 @@ iseq_from_e_script_p(const rb_iseq_t *iseq, VALUE path, uint64_t source_hash)
         );
     }
 
-    return found && location_code_location_equal(
-        &source_location, &ISEQ_BODY(iseq)->location.code_location);
+    const rb_code_location_t iseq_location = rb_iseq_body_code_location(ISEQ_BODY(iseq));
+    return found && location_code_location_equal(&source_location, &iseq_location);
 }
 
 static int
@@ -662,7 +662,7 @@ location_source_range_m(VALUE self)
             first_lineno,
             node_id,
             ISEQ_BODY(iseq)->type == ISEQ_TYPE_BLOCK,
-            ISEQ_BODY(iseq)->location.node_id,
+            rb_iseq_body_node_id(ISEQ_BODY(iseq)),
             &code_location
         );
     }

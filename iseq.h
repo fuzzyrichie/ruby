@@ -22,7 +22,15 @@ RUBY_EXTERN const int ruby_api_version[];
 #define ISEQ_LVAR_STATE_BITS 2
 #define ISEQ_LVAR_STATES_PER_BYTE (CHAR_BIT / ISEQ_LVAR_STATE_BITS)
 #define ISEQ_LVAR_STATES_BUFLEN(size) roomof(size, ISEQ_LVAR_STATES_PER_BYTE)
-#define ISEQ_LVAR_STATES_EMBED_P(size) (ISEQ_LVAR_STATES_BUFLEN(size) <= sizeof(uint8_t *))
+/* States of up to this many bytes are in body->location.lvar_bits; more are in
+ * front of the local table, in the same allocation. */
+#define ISEQ_LVAR_INLINE_BYTES 4
+static inline size_t
+iseq_local_table_prefix(unsigned int size)
+{
+    size_t bytes = ISEQ_LVAR_STATES_BUFLEN(size);
+    return bytes <= ISEQ_LVAR_INLINE_BYTES ? 0 : roomof(bytes, 8) * 8;
+}
 STATIC_ASSERT(lvar_state_fits_in_iseq_lvar_state_bits, lvar_reassigned < (1 << ISEQ_LVAR_STATE_BITS));
 
 static inline enum lvar_state
@@ -56,12 +64,9 @@ iseq_has_lvar_states_p(const struct rb_iseq_constant_body *body)
 static inline uint8_t *
 iseq_lvar_states(const struct rb_iseq_constant_body *body)
 {
-    if (ISEQ_LVAR_STATES_EMBED_P(body->local_table_size)) {
-        return (uint8_t *)body->lvar_states.single;
-    }
-    else {
-        return body->lvar_states.list;
-    }
+    size_t prefix = iseq_local_table_prefix(body->local_table_size);
+    if (prefix) return (uint8_t *)body->local_table - prefix;
+    return (uint8_t *)body->location.lvar_bits;
 }
 
 /* Ensure body->variable is allocated, returning the struct. */
@@ -372,19 +377,32 @@ struct iseq_insn_info_entry rb_iseq_insn_info_at(const rb_iseq_t *iseq, size_t p
 int rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos);
 int rb_vm_insn_decode(const VALUE opcode);
 
-/* Returns the node id stream (one zigzag varint delta per instruction). */
-static inline const uint8_t *
-rb_iseq_node_ids(const struct rb_iseq_constant_body *body, unsigned int *size)
-{
-    const struct iseq_insn_info *const info = body->insns_info;
-    if (!info) { /* an iseq without instructions has no insns_info */
-        *size = 0;
-        return (const uint8_t *)"";
-    }
-    *size = info->node_ids_size;
-    /* the node ids come last in the block */
-    return (const uint8_t *)(iseq_insn_info_stream(info) + info->stream_size);
-}
+/* body->insns_info, decoded. */
+struct iseq_insn_info_view {
+    int node_id;
+    rb_code_location_t code_location;
+    unsigned int size;        /* of line entries */
+    unsigned int stream_size;
+    unsigned int node_count;  /* one per instruction */
+    const uint8_t *checkpoints;
+    uint8_t *stream;
+    const uint8_t *node_ids;  /* nibbles */
+};
+
+void rb_iseq_insn_info_view(const struct rb_iseq_constant_body *body, struct iseq_insn_info_view *view);
+rb_code_location_t rb_iseq_body_code_location(const struct rb_iseq_constant_body *body);
+int rb_iseq_body_node_id(const struct rb_iseq_constant_body *body);
+/* Store the node id and code location, before there are any line entries. */
+void rb_iseq_location_store(struct rb_iseq_constant_body *body, int node_id, const rb_code_location_t *code_location);
+
+/* Reads the node ids, one for each instruction in order. */
+struct iseq_node_id_reader {
+    const uint8_t *ptr;
+    unsigned int nibble, remaining;
+    int node_id;
+};
+struct iseq_node_id_reader rb_iseq_node_id_reader(const struct rb_iseq_constant_body *body);
+int rb_iseq_node_id_next(struct iseq_node_id_reader *reader);
 
 /*
  * iseq type:

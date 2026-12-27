@@ -536,8 +536,6 @@ fn main() {
         .opaque_type("rb_thread_struct.*")
         .opaque_type("iseq_compile_data")
         .opaque_type("rb_iseq_jit_data")
-        .blocklist_type("iseq_insn_info_.*")
-        .opaque_type("iseq_insn_info")
 
         // Finish the builder and generate the bindings.
         .generate()

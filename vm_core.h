@@ -313,8 +313,9 @@ typedef struct rb_iseq_location_struct {
     VALUE pathobj;      /* String (path) or Array [path, realpath]. Frozen. See pathobj_realpath(). */
     VALUE label;        /* String */
     int first_lineno;
-    int node_id;
-    rb_code_location_t code_location;
+    /* See iseq_lvar_states(), here to fill what would be padding.  The node id
+     * and code location are at the start of body->insns_info. */
+    uint8_t lvar_bits[4];
 } rb_iseq_location_t;
 
 #define PATHOBJ_PATH     0
@@ -430,38 +431,6 @@ struct iseq_insn_info_entry {
 };
 
 /* see rb_iseq_insn_info_setup() for what follows */
-struct iseq_insn_info {
-    unsigned int size; /* of entries */
-    unsigned int stream_size;
-    unsigned int node_ids_size;
-};
-
-/* Every INSN_INFO_CHECKPOINT-th entry can be decoded from here. */
-#define INSN_INFO_CHECKPOINT 16
-
-struct iseq_insn_info_checkpoint {
-    uint32_t pos;    /* of this entry */
-    int32_t line;    /* of this entry */
-    uint32_t offset; /* of this entry's record in the stream */
-};
-
-static inline unsigned int
-iseq_insn_info_checkpoint_count(unsigned int size)
-{
-    return size ? (size - 1) / INSN_INFO_CHECKPOINT : 0;
-}
-
-static inline struct iseq_insn_info_checkpoint *
-iseq_insn_info_checkpoints(const struct iseq_insn_info *info)
-{
-    return (struct iseq_insn_info_checkpoint *)(info + 1);
-}
-
-static inline uint8_t *
-iseq_insn_info_stream(const struct iseq_insn_info *info)
-{
-    return (uint8_t *)(iseq_insn_info_checkpoints(info) + iseq_insn_info_checkpoint_count(info->size));
-}
 
 
 struct rb_iseq_param_flags {
@@ -574,12 +543,7 @@ struct rb_iseq_constant_body {
 
     rb_iseq_location_t location;
 
-    struct iseq_insn_info *insns_info; /* lines, events and node ids */
-
-    union {
-        uint8_t *list;
-        uint8_t single[sizeof(uint8_t *)];
-    } lvar_states;
+    uint8_t *insns_info; /* location, lines, events and node ids, see iseq.c */
 
 
     struct rb_iseq_variable *variable;

@@ -945,7 +945,7 @@ rb_iseq_compile_node(rb_iseq_t *iseq, const NODE *node)
                 CHECK(COMPILE(ret, "block body", RNODE_SCOPE(node)->nd_body));
                 ADD_LABEL(ret, end);
                 ADD_TRACE(ret, RUBY_EVENT_B_RETURN);
-                ISEQ_COMPILE_DATA(iseq)->last_line = ISEQ_BODY(iseq)->location.code_location.end_pos.lineno;
+                ISEQ_COMPILE_DATA(iseq)->last_line = rb_iseq_body_code_location(ISEQ_BODY(iseq)).end_pos.lineno;
 
                 /* wide range catch handler must put at last */
                 ADD_CATCH_ENTRY(CATCH_TYPE_REDO, start, end, NULL, start);
@@ -1743,7 +1743,7 @@ iseq_set_exception_local_table(rb_iseq_t *iseq)
 {
     ISEQ_BODY(iseq)->local_table_size = numberof(rb_iseq_shared_exc_local_tbl);
     ISEQ_BODY(iseq)->local_table = rb_iseq_shared_exc_local_tbl;
-    ISEQ_BODY(iseq)->lvar_states.list = NULL; // $! is read-only, so don't need lvar_states
+    memset(ISEQ_BODY(iseq)->location.lvar_bits, 0, sizeof(ISEQ_BODY(iseq)->location.lvar_bits)); // $! is read-only
     return COMPILE_OK;
 }
 
@@ -2279,14 +2279,6 @@ iseq_set_local_table(rb_iseq_t *iseq, const rb_ast_id_table_t *tbl, const NODE *
         ID *ids = rb_iseq_local_table_alloc(size, iseq_kw_default_values_size(ISEQ_BODY(iseq)));
         MEMCPY(ids, tbl->ids + offset, ID, size);
         ISEQ_BODY(iseq)->local_table = ids;
-
-        if (ISEQ_LVAR_STATES_EMBED_P(size)) {
-            /* states are embedded in the body; zero them out */
-            memset(ISEQ_BODY(iseq)->lvar_states.single, 0, sizeof(ISEQ_BODY(iseq)->lvar_states.single));
-        }
-        else {
-            ISEQ_BODY(iseq)->lvar_states.list = rb_iseq_heap_calloc(ISEQ_LVAR_STATES_BUFLEN(size));
-        }
     }
 
     debugs("iseq_set_local_table: %u\n", ISEQ_BODY(iseq)->local_table_size);
@@ -12709,7 +12701,7 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
 
     len = RARRAY_LENINT(locals);
     ISEQ_BODY(iseq)->local_table_size = len;
-    ISEQ_BODY(iseq)->local_table = tbl = len > 0 ? (ID *)rb_iseq_heap_alloc(sizeof(ID) * len) : NULL;
+    ISEQ_BODY(iseq)->local_table = tbl = len > 0 ? rb_iseq_local_table_alloc(len, 0) : NULL;
     rb_iseq_check_weakly_referenced(iseq);
 
     for (i = 0; i < len; i++) {
@@ -12872,7 +12864,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 32
+#define IBF_DEVEL_VERSION 33
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13749,11 +13741,19 @@ static ibf_offset_t
 ibf_dump_insns_info_body(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
     ibf_offset_t offset = ibf_dump_pos(dump);
-    unsigned int node_ids_size;
-    const uint8_t *node_ids = rb_iseq_node_ids(ISEQ_BODY(iseq), &node_ids_size);
+    /* the loader takes varint deltas, as the compiler makes them */
+    struct iseq_node_id_reader reader = rb_iseq_node_id_reader(ISEQ_BODY(iseq));
+    VALUE buf = 0;
+    uint8_t *node_ids = ALLOCV_N(uint8_t, buf, (size_t)reader.remaining * 5 + 1);
+    unsigned int node_ids_size = 0;
+    int prev_node_id = 0;
+    while (reader.remaining) {
+        add_node_id(node_ids, &node_ids_size, rb_iseq_node_id_next(&reader), &prev_node_id);
+    }
 
     ibf_dump_write_small_value(dump, node_ids_size);
     ibf_dump_write(dump, node_ids, node_ids_size);
+    ALLOCV_END(buf);
 
     return offset;
 }
@@ -13790,7 +13790,7 @@ ibf_load_local_table(const struct ibf_load *load, ibf_offset_t local_table_offse
         }
 
         if (size == 1 && table[0] == idERROR_INFO && kw_default_values_size == 0) {
-            rb_iseq_heap_free(table);
+            rb_iseq_heap_free((char *)table - iseq_local_table_prefix(size));
             return rb_iseq_shared_exc_local_tbl;
         }
         else {
@@ -13819,20 +13819,10 @@ ibf_dump_lvar_states(struct ibf_dump *dump, const rb_iseq_t *iseq)
 static void
 ibf_load_lvar_states(const struct ibf_load *load, struct rb_iseq_constant_body *load_body, ibf_offset_t lvar_states_offset, int size, const ID *local_table)
 {
-    if (local_table == rb_iseq_shared_exc_local_tbl ||
-        size <= 0) {
-        load_body->lvar_states.list = NULL;
-    }
-    else if (ISEQ_LVAR_STATES_EMBED_P((unsigned int)size)) {
-        ibf_offset_t pos = lvar_states_offset;
-        const int len = sizeof(uint8_t) * ISEQ_LVAR_STATES_BUFLEN(size);
-        memcpy(load_body->lvar_states.single, ibf_load_ptr(load, &pos, len), len);
-    }
-    else {
+    if (local_table != rb_iseq_shared_exc_local_tbl && size > 0) {
         ibf_offset_t pos = lvar_states_offset;
         const size_t len = ISEQ_LVAR_STATES_BUFLEN(size);
-        load_body->lvar_states.list = rb_iseq_heap_alloc(len);
-        memcpy(load_body->lvar_states.list, ibf_load_ptr(load, &pos, len), len);
+        memcpy(iseq_lvar_states(load_body), ibf_load_ptr(load, &pos, (int)len), len);
     }
 }
 
@@ -14104,11 +14094,12 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_header_optional(&header, body->no_realpath);
     ibf_dump_header_field(&header, location_label_index);
     ibf_dump_header_field(&header, body->location.first_lineno);
-    ibf_dump_header_field(&header, body->location.node_id);
-    ibf_dump_header_field(&header, body->location.code_location.beg_pos.lineno);
-    ibf_dump_header_optional(&header, body->location.code_location.beg_pos.column);
-    ibf_dump_header_field(&header, body->location.code_location.end_pos.lineno);
-    ibf_dump_header_field(&header, body->location.code_location.end_pos.column);
+    const rb_code_location_t code_location = rb_iseq_body_code_location(body);
+    ibf_dump_header_field(&header, rb_iseq_body_node_id(body));
+    ibf_dump_header_field(&header, code_location.beg_pos.lineno);
+    ibf_dump_header_optional(&header, code_location.beg_pos.column);
+    ibf_dump_header_field(&header, code_location.end_pos.lineno);
+    ibf_dump_header_field(&header, code_location.end_pos.column);
     ibf_dump_header_field(&header, IBF_BODY_OFFSET(insns_info_body_offset));
     ibf_dump_header_field(&header, IBF_BODY_OFFSET(local_table_offset));
     ibf_dump_header_field(&header, IBF_BODY_OFFSET(lvar_states_offset));
@@ -14335,12 +14326,12 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     }
 
     load_body->location.first_lineno = location_first_lineno;
-    load_body->location.node_id = location_node_id;
     load_body->source_hash = ((uint64_t)load->header->source_hash_hi << 32) | load->header->source_hash_lo;
-    load_body->location.code_location.beg_pos.lineno = location_code_location_beg_pos_lineno;
-    load_body->location.code_location.beg_pos.column = location_code_location_beg_pos_column;
-    load_body->location.code_location.end_pos.lineno = location_code_location_end_pos_lineno;
-    load_body->location.code_location.end_pos.column = location_code_location_end_pos_column;
+    const rb_code_location_t code_location = {
+        .beg_pos = { location_code_location_beg_pos_lineno, location_code_location_beg_pos_column },
+        .end_pos = { location_code_location_end_pos_lineno, location_code_location_end_pos_column },
+    };
+    rb_iseq_location_store(load_body, location_node_id, &code_location);
     load_body->builtin_attrs = builtin_attrs;
     load_body->prism = prism;
 

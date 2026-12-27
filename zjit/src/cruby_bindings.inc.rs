@@ -567,20 +567,6 @@ pub const OPTIMIZED_METHOD_TYPE_STRUCT_AREF: method_optimized_type = 3;
 pub const OPTIMIZED_METHOD_TYPE_STRUCT_ASET: method_optimized_type = 4;
 pub const OPTIMIZED_METHOD_TYPE__MAX: method_optimized_type = 5;
 pub type method_optimized_type = u32;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct rb_code_position_struct {
-    pub lineno: ::std::os::raw::c_int,
-    pub column: ::std::os::raw::c_int,
-}
-pub type rb_code_position_t = rb_code_position_struct;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct rb_code_location_struct {
-    pub beg_pos: rb_code_position_t,
-    pub end_pos: rb_code_position_t,
-}
-pub type rb_code_location_t = rb_code_location_struct;
 pub type rb_const_path_t = usize;
 pub type rb_code_t = u8;
 pub type rb_num_t = ::std::os::raw::c_ulong;
@@ -627,8 +613,7 @@ pub struct rb_iseq_location_struct {
     pub pathobj: VALUE,
     pub label: VALUE,
     pub first_lineno: ::std::os::raw::c_int,
-    pub node_id: ::std::os::raw::c_int,
-    pub code_location: rb_code_location_t,
+    pub lvar_bits: [u8; 4usize],
 }
 pub type rb_iseq_location_t = rb_iseq_location_struct;
 pub const ISEQ_TYPE_TOP: rb_iseq_type = 0;
@@ -664,12 +649,6 @@ pub struct rb_iseq_variable {
     pub mandatory_only_iseq: *const rb_iseq_struct,
 }
 pub type rb_iseq_events_t = u16;
-#[repr(C)]
-#[repr(align(4))]
-#[derive(Debug, Copy, Clone)]
-pub struct iseq_insn_info {
-    pub _bindgen_opaque_blob: [u32; 3usize],
-}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct rb_iseq_param_flags {
@@ -1280,12 +1259,6 @@ pub struct rb_iseq_param_word__bindgen_ty_1 {
     pub size: u8,
     pub kw_num: u8,
     pub opt_num: u8,
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union rb_iseq_constant_body__bindgen_ty_1 {
-    pub list: *mut u8,
-    pub single: [u8; 8usize],
 }
 #[repr(C)]
 pub struct rb_iseq_struct {

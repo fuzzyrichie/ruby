@@ -336,7 +336,7 @@ ast_s_of(rb_execution_context_t *ec, VALUE module, VALUE body, VALUE keep_script
             iseq = rb_method_iseq(body);
         }
         if (iseq) {
-            node_id = ISEQ_BODY(iseq)->location.node_id;
+            node_id = rb_iseq_body_node_id(ISEQ_BODY(iseq));
         }
     }
 
