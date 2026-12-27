@@ -8,6 +8,13 @@
   time.  Free blocks are kept in size segregated lists.  Blocks too large for
   an arena get a mapping of their own.
 
+  A forked process shares the arenas it inherits with its parent for as long
+  as neither writes to them.  So the child takes nothing from them: it starts
+  with no free blocks, and freeing an inherited block leaves it as it is.  Each
+  fork advances a generation; arenas are aligned to their size, so a block's
+  arena, and with it the generation it is from, can be found from its address.
+  What a child cannot reuse is bounded by the heap it was forked with.
+
 **********************************************************************/
 
 #include "ruby/internal/config.h"
@@ -62,6 +69,7 @@ struct free_block {
 struct arena {
     struct arena *next;
     struct arena *prev;
+    uint64_t generation; /* heap.generation when it was mapped */
     /* blocks follow, ended by a used block of size 0 */
 };
 
@@ -70,6 +78,7 @@ static struct {
     uint64_t nonempty[(BINS + 63) / 64];
     struct arena *arenas;
     struct arena *spare; /* an empty arena kept to avoid map/unmap churn */
+    uint64_t generation; /* how many forks this process is from the first */
     struct rb_iseq_heap_stat stat;
 } heap;
 
@@ -78,7 +87,8 @@ static pthread_mutex_t heap_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t heap_once = PTHREAD_ONCE_INIT;
 static void heap_lock_raw(void) { pthread_mutex_lock(&heap_mutex); }
 static void heap_unlock(void) { pthread_mutex_unlock(&heap_mutex); }
-static void heap_init_once(void) { pthread_atfork(heap_lock_raw, heap_unlock, heap_unlock); }
+static void heap_atfork_child(void);
+static void heap_init_once(void) { pthread_atfork(heap_lock_raw, heap_unlock, heap_atfork_child); }
 static void heap_lock(void) { pthread_once(&heap_once, heap_init_once); heap_lock_raw(); }
 #else
 static rb_nativethread_lock_t heap_mutex = SRWLOCK_INIT;
@@ -116,6 +126,23 @@ unmap_memory(void *p, size_t size)
     munmap(p, size);
 #else
     free(p);
+#endif
+}
+
+/* Arenas are aligned to their size, see the top of the file. */
+static struct arena *
+map_arena(void)
+{
+#ifndef _WIN32
+    char *p = mmap(NULL, ARENA_SIZE * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    size_t head = (size_t)(-(uintptr_t)p & (ARENA_SIZE - 1));
+    if (head) munmap(p, head);
+    munmap(p + head + ARENA_SIZE, ARENA_SIZE - head);
+    ruby_annotate_mmap(p + head, ARENA_SIZE, "Ruby:iseq_heap");
+    return (struct arena *)(p + head);
+#else
+    return malloc(ARENA_SIZE); /* without fork, alignment does not matter */
 #endif
 }
 
@@ -193,11 +220,12 @@ arena_new(void)
         heap.spare = NULL;
     }
     else {
-        a = map_memory(ARENA_SIZE);
+        a = map_arena();
         if (!a) return NULL;
         heap.stat.arenas++;
         heap.stat.arena_bytes += ARENA_SIZE;
     }
+    a->generation = heap.generation;
     a->prev = NULL;
     a->next = heap.arenas;
     if (a->next) a->next->prev = a;
@@ -228,6 +256,33 @@ arena_release(struct arena *a)
         heap.stat.arena_bytes -= ARENA_SIZE;
     }
 }
+
+#ifndef _WIN32
+/* Whether a block within an arena came from a process this one was forked from. */
+static inline bool
+inherited_p(const struct block *b)
+{
+    const struct arena *a = (const struct arena *)((uintptr_t)b & ~(uintptr_t)(ARENA_SIZE - 1));
+    return a->generation != heap.generation;
+}
+
+/* In the child of a fork, with the lock still held from before it. */
+static void
+heap_atfork_child(void)
+{
+    memset(heap.bins, 0, sizeof(heap.bins));
+    memset(heap.nonempty, 0, sizeof(heap.nonempty));
+    heap.arenas = NULL;
+    if (heap.spare) {
+        unmap_memory(heap.spare, ARENA_SIZE);
+        heap.spare = NULL;
+        heap.stat.arenas--;
+        heap.stat.arena_bytes -= ARENA_SIZE;
+    }
+    heap.generation++;
+    heap_unlock();
+}
+#endif
 
 struct large_block {
     size_t mapped;
@@ -315,6 +370,10 @@ heap_free_small(void *ptr)
     bytes = (size_t)units * UNIT;
     heap.stat.live_blocks--;
     heap.stat.live_bytes -= bytes;
+
+#ifndef _WIN32
+    if (inherited_p(b)) return bytes;
+#endif
 
     struct block *next = block_next(b);
     if (!(next->size & FLAG_USED)) {

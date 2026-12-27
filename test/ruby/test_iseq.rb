@@ -1800,6 +1800,34 @@ class TestISeq < Test::Unit::TestCase
 
   # Operands too large for their usual width: more than 255 locals, and a method
   # long enough that code is more than 64KB from its literals and caches.
+  # A forked process allocates apart from the iseqs it inherits, and leaves
+  # their memory alone when it frees them.
+  def test_compile_and_free_after_fork
+    omit "no fork" unless Process.respond_to?(:fork)
+
+    assert_separately([], "#{<<~"begin;"}\n#{<<~'end;'}")
+    begin;
+      def compile(n)
+        Array.new(n) { |i| RubyVM::InstructionSequence.compile("a = #{i}; [a, '#{i}', a.to_s]") }
+      end
+
+      def use(generation, inherited)
+        inherited.shift(inherited.size / 2)
+        GC.start
+        own = compile(300)
+        own.shift(150)
+        GC.start
+        own += compile(150)
+        (inherited + own).each { |iseq| assert_equal(3, iseq.eval.size) }
+        return if generation == 3
+        _, status = Process.wait2(fork { use(generation + 1, inherited + own); exit!(true) })
+        assert_predicate(status, :success?)
+      end
+
+      use(0, compile(600))
+    end;
+  end
+
   def test_wide_operands
     src = <<~RUBY
       obj = Object.new
