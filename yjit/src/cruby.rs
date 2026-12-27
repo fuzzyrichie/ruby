@@ -244,17 +244,6 @@ pub fn insn_name(opcode: usize) -> String {
     }
 }
 
-#[allow(unused_variables)]
-pub fn insn_len(opcode: usize) -> u32 {
-    #[cfg(test)]
-    panic!("insn_len is a CRuby function, and we don't link against CRuby for Rust testing!");
-
-    #[cfg(not(test))]
-    unsafe {
-        rb_insn_len(VALUE(opcode)).try_into().unwrap()
-    }
-}
-
 /// Opaque iseq type for opaque iseq pointers from vm_core.h
 /// See: <https://doc.rust-lang.org/nomicon/ffi.html#representing-opaque-structs>
 #[repr(C)]
@@ -275,7 +264,7 @@ pub struct VALUE(pub usize);
 pub type IseqPtr = *const rb_iseq_t;
 
 // Given an ISEQ pointer, convert PC to insn_idx
-pub fn iseq_pc_to_insn_idx(iseq: IseqPtr, pc: *mut VALUE) -> Option<u16> {
+pub fn iseq_pc_to_insn_idx(iseq: IseqPtr, pc: *mut rb_code_t) -> Option<u16> {
     let pc_zero = unsafe { rb_iseq_pc_at_idx(iseq, 0) };
     unsafe { pc.offset_from(pc_zero) }.try_into().ok()
 }

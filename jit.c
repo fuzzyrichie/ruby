@@ -12,6 +12,7 @@
 #include "insns.inc"
 #include "insns_info.inc"
 #include "iseq.h"
+#include "iseq_code.h"
 #include "internal/compile.h"
 #include "internal/gc.h"
 #include "internal/jit.h"
@@ -75,37 +76,70 @@ rb_iseq_encoded_size(const rb_iseq_t *iseq)
     return iseq_body_iseq_size(ISEQ_BODY(iseq));
 }
 
-// Get the PC for a given index in an iseq
-VALUE *
+// The size of an iseq counting one for each opcode and each operand, for the
+// JITs' size heuristics. Unlike the size in bytes, it does not depend on how
+// the instructions are encoded.
+unsigned int
+rb_jit_iseq_word_size(const rb_iseq_t *iseq)
+{
+    const rb_code_t *const encoded = ISEQ_BODY(iseq)->iseq_encoded;
+    const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
+    unsigned int words = 0;
+
+    for (unsigned int i = 0; i < size; i += rb_iseq_insn_bytesize(encoded + i)) {
+        words += insn_len(rb_iseq_bare_insn(encoded + i));
+    }
+    return words;
+}
+
+// Get the PC for a given index in an iseq. Indexes count bytes of code.
+rb_code_t *
 rb_iseq_pc_at_idx(const rb_iseq_t *iseq, uint32_t insn_idx)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
     RUBY_ASSERT_ALWAYS(insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq)));
-    VALUE *encoded = ISEQ_BODY(iseq)->iseq_encoded;
-    VALUE *pc = &encoded[insn_idx];
-    return pc;
+    return ISEQ_BODY(iseq)->iseq_encoded + insn_idx;
 }
 
 // Get the opcode given a program counter. Can return trace opcode variants.
 int
-rb_iseq_opcode_at_pc(const rb_iseq_t *iseq, const VALUE *pc)
+rb_iseq_opcode_at_pc(const rb_iseq_t *iseq, const rb_code_t *pc)
 {
     // YJIT should only use iseqs after AST to bytecode compilation.
     RUBY_ASSERT_ALWAYS(FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED));
 
-    const VALUE at_pc = *pc;
-    return rb_vm_insn_addr2opcode((const void *)at_pc);
+    return rb_iseq_insn_at(pc);
 }
 
 // Get the bare opcode given a program counter. Always returns the base
 // instruction, stripping trace/zjit variants.
 int
-rb_iseq_bare_opcode_at_pc(const rb_iseq_t *iseq, const VALUE *pc)
+rb_iseq_bare_opcode_at_pc(const rb_iseq_t *iseq, const rb_code_t *pc)
 {
     RUBY_ASSERT_ALWAYS(FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED));
 
-    const VALUE at_pc = *pc;
-    return rb_vm_insn_addr2insn((const void *)at_pc);
+    return rb_iseq_bare_insn(pc);
+}
+
+// The instruction at pc, including trace and zjit variants.
+int
+rb_jit_insn_at(const rb_code_t *pc)
+{
+    return rb_iseq_insn_at(pc);
+}
+
+// Length in bytes of the instruction at pc, which depends on its operands.
+unsigned int
+rb_jit_insn_len_at(const rb_code_t *pc)
+{
+    return rb_iseq_insn_bytesize(pc);
+}
+
+// Operand n of the instruction at pc.
+VALUE
+rb_jit_get_arg(const rb_code_t *pc, int n)
+{
+    return rb_iseq_operand(pc, n);
 }
 
 rb_len_t
@@ -296,7 +330,7 @@ rb_get_iseq_body_local_table_size(const rb_iseq_t *iseq)
     return ISEQ_BODY(iseq)->local_table_size;
 }
 
-VALUE *
+rb_code_t *
 rb_get_iseq_body_iseq_encoded(const rb_iseq_t *iseq)
 {
     return ISEQ_BODY(iseq)->iseq_encoded;
@@ -452,10 +486,10 @@ rb_get_cfp_iseq(struct rb_control_frame_struct *cfp)
     return CFP_ISEQ(cfp);
 }
 
-VALUE *
+rb_code_t *
 rb_get_cfp_pc(struct rb_control_frame_struct *cfp)
 {
-    return (VALUE*)cfp->pc;
+    return (rb_code_t *)cfp->pc;
 }
 
 VALUE *
@@ -593,7 +627,7 @@ rb_jit_ruby2_keywords_splat_p(VALUE obj)
 }
 
 void
-rb_set_cfp_pc(struct rb_control_frame_struct *cfp, const VALUE *pc)
+rb_set_cfp_pc(struct rb_control_frame_struct *cfp, const rb_code_t *pc)
 {
     cfp->pc = pc;
 }

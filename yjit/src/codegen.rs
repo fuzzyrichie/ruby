@@ -63,7 +63,7 @@ pub struct JITState<'a> {
     opcode: usize,
 
     /// PC of the instruction being compiled
-    pc: *mut VALUE,
+    pc: *mut rb_code_t,
 
     /// stack_size when it started to compile the current instruction.
     stack_size_for_pc: u8,
@@ -135,7 +135,7 @@ impl<'a> JITState<'a> {
             output_ptr,
             insn_idx: 0,
             opcode: 0,
-            pc: ptr::null_mut::<VALUE>(),
+            pc: ptr::null_mut::<rb_code_t>(),
             stack_size_for_pc: starting_ctx.get_stack_size(),
             pending_outgoing: vec![],
             ec,
@@ -167,7 +167,7 @@ impl<'a> JITState<'a> {
         self.opcode
     }
 
-    pub fn get_pc(&self) -> *mut VALUE {
+    pub fn get_pc(&self) -> *mut rb_code_t {
         self.pc
     }
 
@@ -184,10 +184,17 @@ impl<'a> JITState<'a> {
     }
 
     pub fn get_arg(&self, arg_idx: isize) -> VALUE {
-        // insn_len require non-test config
         #[cfg(not(test))]
-        assert!(insn_len(self.get_opcode()) > (arg_idx + 1).try_into().unwrap());
-        unsafe { *(self.pc.offset(arg_idx + 1)) }
+        return unsafe { rb_jit_get_arg(self.pc, arg_idx.try_into().unwrap()) };
+
+        // Tests don't link against CRuby, and fake the code with an array of VALUEs.
+        #[cfg(test)]
+        return unsafe { *((self.pc as *const VALUE).offset(arg_idx + 1)) };
+    }
+
+    /// Length in bytes of the current instruction
+    fn cur_insn_len(&self) -> u32 {
+        unsafe { rb_jit_insn_len_at(self.pc) }
     }
 
     /// Get [Self::outlined_code_block]
@@ -224,7 +231,7 @@ impl<'a> JITState<'a> {
     }
 
     /// Wrapper for [self::gen_outlined_exit] with error handling.
-    fn gen_outlined_exit(&mut self, exit_pc: *mut VALUE, ctx: &Context) -> Option<CodePtr> {
+    fn gen_outlined_exit(&mut self, exit_pc: *mut rb_code_t, ctx: &Context) -> Option<CodePtr> {
         let result = gen_outlined_exit(exit_pc, self.num_locals(), ctx, self.get_ocb());
         if result.is_none() {
             // When we can't have the exits, the code is incomplete and we have to bail.
@@ -269,14 +276,13 @@ impl<'a> JITState<'a> {
 
     // Get the index of the next instruction
     fn next_insn_idx(&self) -> u16 {
-        self.insn_idx + insn_len(self.get_opcode()) as u16
+        self.insn_idx + self.cur_insn_len() as u16
     }
 
     /// Get the index of the next instruction of the next instruction
     fn next_next_insn_idx(&self) -> u16 {
         let next_pc = unsafe { rb_iseq_pc_at_idx(self.iseq, self.next_insn_idx().into()) };
-        let next_opcode: usize = unsafe { rb_iseq_opcode_at_pc(self.iseq, next_pc) }.try_into().unwrap();
-        self.next_insn_idx() + insn_len(next_opcode) as u16
+        self.next_insn_idx() + unsafe { rb_jit_insn_len_at(next_pc) } as u16
     }
 
     // Check if we are compiling the instruction at the stub PC with the target Context
@@ -289,7 +295,7 @@ impl<'a> JITState<'a> {
             return false;
         }
 
-        let ec_pc: *mut VALUE = unsafe { get_cfp_pc(self.get_cfp()) };
+        let ec_pc: *mut rb_code_t = unsafe { get_cfp_pc(self.get_cfp()) };
         ec_pc == self.pc
     }
 
@@ -544,7 +550,7 @@ fn gen_counter_incr(jit: &JITState, asm: &mut Assembler, counter: Counter) {
 
 /// Same as gen_counter_incr(), but takes PC isntead of JITState.
 #[inline(always)]
-fn gen_counter_incr_with_pc(asm: &mut Assembler, counter: Counter, pc: *mut VALUE) {
+fn gen_counter_incr_with_pc(asm: &mut Assembler, counter: Counter, pc: *mut rb_code_t) {
     gen_counter_incr_without_pc(asm, counter);
 
     // Trace a counter if --yjit-trace-exits=counter is given.
@@ -577,11 +583,8 @@ fn gen_counter_incr_without_pc(asm: &mut Assembler, counter: Counter) {
 // Save the incremented PC on the CFP
 // This is necessary when callees can raise or allocate
 fn jit_save_pc(jit: &JITState, asm: &mut Assembler) {
-    let pc: *mut VALUE = jit.get_pc();
-    let ptr: *mut VALUE = unsafe {
-        let cur_insn_len = insn_len(jit.get_opcode()) as isize;
-        pc.offset(cur_insn_len)
-    };
+    let pc: *mut rb_code_t = jit.get_pc();
+    let ptr: *mut rb_code_t = unsafe { pc.offset(jit.cur_insn_len() as isize) };
 
     asm_comment!(asm, "save PC to CFP");
     asm.mov(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_PC), Opnd::const_ptr(ptr as *const u8));
@@ -623,10 +626,7 @@ fn jit_prepare_lazy_frame_call(
     };
 
     // Get the next PC. jit_save_pc() saves that PC.
-    let pc: *mut VALUE = unsafe {
-        let cur_insn_len = insn_len(jit.get_opcode()) as isize;
-        jit.get_pc().offset(cur_insn_len)
-    };
+    let pc: *mut rb_code_t = unsafe { jit.get_pc().offset(jit.cur_insn_len() as isize) };
 
     let pc_to_cfunc = CodegenGlobals::get_pc_to_cfunc();
     match pc_to_cfunc.get(&pc) {
@@ -836,10 +836,10 @@ fn gen_stub_exit(ocb: &mut OutlinedCb) -> Option<CodePtr> {
 }
 
 /// Generate an exit to return to the interpreter
-fn gen_exit(exit_pc: *mut VALUE, asm: &mut Assembler) {
+fn gen_exit(exit_pc: *mut rb_code_t, asm: &mut Assembler) {
     #[cfg(not(test))]
     asm_comment!(asm, "exit to interpreter on {}", {
-        let opcode = unsafe { rb_vm_insn_addr2opcode((*exit_pc).as_ptr()) };
+        let opcode = unsafe { rb_jit_insn_at(exit_pc) };
         insn_name(opcode as usize)
     });
 
@@ -910,7 +910,7 @@ fn gen_exit(exit_pc: *mut VALUE, asm: &mut Assembler) {
 /// If you're in [the codegen module][self], use [JITState::gen_outlined_exit]
 /// instead of calling this directly.
 #[must_use]
-pub fn gen_outlined_exit(exit_pc: *mut VALUE, num_locals: u32, ctx: &Context, ocb: &mut OutlinedCb) -> Option<CodePtr> {
+pub fn gen_outlined_exit(exit_pc: *mut rb_code_t, num_locals: u32, ctx: &Context, ocb: &mut OutlinedCb) -> Option<CodePtr> {
     let mut cb = ocb.unwrap();
     let mut asm = Assembler::new(num_locals);
     asm.ctx = *ctx;
@@ -922,7 +922,7 @@ pub fn gen_outlined_exit(exit_pc: *mut VALUE, num_locals: u32, ctx: &Context, oc
 }
 
 /// Get a side exit. Increment a counter in it if --yjit-stats is enabled.
-pub fn gen_counted_exit(exit_pc: *mut VALUE, side_exit: CodePtr, ocb: &mut OutlinedCb, counter: Option<Counter>) -> Option<CodePtr> {
+pub fn gen_counted_exit(exit_pc: *mut rb_code_t, side_exit: CodePtr, ocb: &mut OutlinedCb, counter: Option<Counter>) -> Option<CodePtr> {
     // The counter is only incremented when stats are enabled
     if !get_option!(gen_stats) {
         return Some(side_exit);
@@ -1431,7 +1431,7 @@ pub fn gen_single_block(
         asm.ctx.reset_chain_depth_and_defer();
 
         // Move to the next instruction to compile
-        insn_idx += insn_len(opcode) as u16;
+        insn_idx += unsafe { rb_jit_insn_len_at(pc) } as u16;
 
         // If the instruction terminates this block
         if status == Some(EndBlock) {
@@ -1629,7 +1629,7 @@ fn fuse_putobject_opt_ltlt(
     asm: &mut Assembler,
     constant_object: VALUE,
 ) -> Option<CodegenStatus> {
-    let next_opcode = unsafe { rb_vm_insn_addr2opcode(jit.pc.add(insn_len(jit.opcode).as_usize()).read().as_ptr()) };
+    let next_opcode = unsafe { rb_jit_insn_at(jit.pc.add(jit.cur_insn_len().as_usize())) };
     if next_opcode == YARVINSN_opt_ltlt as i32 && constant_object.fixnum_p() {
         // Untag the fixnum shift amount
         let shift_amt = constant_object.as_isize() >> 1;
@@ -7514,13 +7514,21 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
     // NOTE: If an ISEQ has an optional keyword parameter with a default value that requires
     // computation, the ISEQ will always have more than two instructions and won't be inlined.
     let iseq_size = unsafe { get_iseq_encoded_size(iseq) };
-    if !(2..=3).contains(&iseq_size) {
+    // Exactly two instructions: each is at least an opcode long, and at most
+    // an opcode and one unescaped operand.
+    if iseq_size > 16 {
         return None;
     }
 
     // Get the first two instructions
+    let first_len = unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, 0)) };
+    if first_len >= iseq_size
+        || first_len + unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, first_len)) } != iseq_size
+    {
+        return None;
+    }
     let first_insn = iseq_opcode_at_idx(iseq, 0);
-    let second_insn = iseq_opcode_at_idx(iseq, insn_len(first_insn as usize));
+    let second_insn = iseq_opcode_at_idx(iseq, first_len);
 
     // Extract the return value if known
     if second_insn != YARVINSN_leave {
@@ -7545,7 +7553,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
                 return None;
             }
 
-            let ep_offset = unsafe { *rb_iseq_pc_at_idx(iseq, 1) }.as_u32();
+            let ep_offset = unsafe { rb_jit_get_arg(rb_iseq_pc_at_idx(iseq, 0), 0) }.as_u32();
             let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
 
             // Only inline getlocal on a parameter. DCE in the IESQ builder can
@@ -7568,7 +7576,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
             return None;
         }
         YARVINSN_putnil => Some(IseqReturn::Value(Qnil)),
-        YARVINSN_putobject => Some(IseqReturn::Value(unsafe { *rb_iseq_pc_at_idx(iseq, 1) })),
+        YARVINSN_putobject => Some(IseqReturn::Value(unsafe { rb_jit_get_arg(rb_iseq_pc_at_idx(iseq, 0), 0) })),
         YARVINSN_putobject_INT2FIX_0_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(0))),
         YARVINSN_putobject_INT2FIX_1_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(1))),
         // We don't support invokeblock for now. Such ISEQs are likely not used by blocks anyway.
@@ -11211,7 +11219,7 @@ pub struct CodegenGlobals {
 
     /// Map of cfunc YARV PCs to CMEs and receiver indexes, used to lazily push
     /// a frame when rb_yjit_lazy_push_frame() is called with a PC in this HashMap.
-    pc_to_cfunc: HashMap<*mut VALUE, (*const rb_callable_method_entry_t, u8)>,
+    pc_to_cfunc: HashMap<*mut rb_code_t, (*const rb_callable_method_entry_t, u8)>,
 }
 
 /// For implementing global code invalidation. A position in the inline
@@ -11401,7 +11409,7 @@ impl CodegenGlobals {
         &CodegenGlobals::get_instance().ocb_pages
     }
 
-    pub fn get_pc_to_cfunc() -> &'static mut HashMap<*mut VALUE, (*const rb_callable_method_entry_t, u8)> {
+    pub fn get_pc_to_cfunc() -> &'static mut HashMap<*mut rb_code_t, (*const rb_callable_method_entry_t, u8)> {
         &mut CodegenGlobals::get_instance().pc_to_cfunc
     }
 }
@@ -11442,7 +11450,7 @@ mod tests {
     #[test]
     fn test_gen_exit() {
         let (_ctx, mut asm, mut cb, _) = setup_codegen();
-        gen_exit(0 as *mut VALUE, &mut asm);
+        gen_exit(0 as *mut rb_code_t, &mut asm);
         asm.compile(&mut cb, None).unwrap();
         assert!(cb.get_write_pos() > 0);
     }
@@ -11513,7 +11521,7 @@ mod tests {
         asm.stack_push(Type::Flonum);
 
         let mut value_array: [u64; 2] = [0, 2]; // We only compile for n == 2
-        let pc: *mut VALUE = &mut value_array as *mut u64 as *mut VALUE;
+        let pc: *mut rb_code_t = &mut value_array as *mut u64 as *mut rb_code_t;
         jit.pc = pc;
 
         let status = gen_dupn(&mut jit, &mut asm);
@@ -11541,7 +11549,7 @@ mod tests {
         asm.stack_push(Type::CString);
 
         let mut fake_encoded_iseq: [VALUE; 2] = [VALUE(0), VALUE(3)];
-        jit.pc = &mut fake_encoded_iseq[0];
+        jit.pc = &mut fake_encoded_iseq[0] as *mut VALUE as *mut rb_code_t;
 
         let mut status = gen_opt_reverse(&mut jit, &mut asm);
 
@@ -11617,7 +11625,7 @@ mod tests {
         asm.stack_push(Type::CString);
 
         let mut value_array: [u64; 2] = [0, 2];
-        let pc: *mut VALUE = &mut value_array as *mut u64 as *mut VALUE;
+        let pc: *mut rb_code_t = &mut value_array as *mut u64 as *mut rb_code_t;
         jit.pc = pc;
 
         let status = gen_setn(&mut jit, &mut asm);
@@ -11640,7 +11648,7 @@ mod tests {
         asm.stack_push(Type::CString);
 
         let mut value_array: [u64; 2] = [0, 1];
-        let pc: *mut VALUE = &mut value_array as *mut u64 as *mut VALUE;
+        let pc: *mut rb_code_t = &mut value_array as *mut u64 as *mut rb_code_t;
         jit.pc = pc;
 
         let status = gen_topn(&mut jit, &mut asm);
@@ -11664,7 +11672,7 @@ mod tests {
         asm.stack_push(Type::Fixnum);
 
         let mut value_array: [u64; 3] = [0, 2, 0];
-        let pc: *mut VALUE = &mut value_array as *mut u64 as *mut VALUE;
+        let pc: *mut rb_code_t = &mut value_array as *mut u64 as *mut rb_code_t;
         jit.pc = pc;
 
         let status = gen_adjuststack(&mut jit, &mut asm);

@@ -390,7 +390,7 @@ fn insns_compiled(iseq: IseqPtr) -> Vec<(String, u16)> {
             insn_vec.push((op_name, insn_idx));
 
             // Move to the next instruction
-            insn_idx += insn_len(opcode) as u16;
+            insn_idx += unsafe { rb_jit_insn_len_at(pc) } as u16;
         }
     }
 

@@ -27,6 +27,7 @@
 #include "probes.h"
 #include "probes_helper.h"
 #include "iseq.h"
+#include "iseq_code.h"
 #include "ruby/debug.h"
 #include "internal/cont.h"
 #include "internal/jit.h"
@@ -216,13 +217,15 @@ ID rb_get_symbol_id(VALUE namep);
 static bool
 invokebuiltin_delegate_leave_p(const rb_iseq_t *iseq)
 {
-    int insn1 = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[0]);
-    if ((int)iseq_body_iseq_size(ISEQ_BODY(iseq)) != insn_len(insn1) + insn_len(BIN(leave))) {
+    const rb_code_t *pc = ISEQ_BODY(iseq)->iseq_encoded;
+    const int insn1 = rb_iseq_insn_at(pc);
+    if (insn1 != BIN(opt_invokebuiltin_delegate) && insn1 != BIN(opt_invokebuiltin_delegate_leave)) {
         return false;
     }
-    int insn2 = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_len(insn1)]);
-    return (insn1 == BIN(opt_invokebuiltin_delegate) || insn1 == BIN(opt_invokebuiltin_delegate_leave)) &&
-            insn2 == BIN(leave);
+    const unsigned int len1 = rb_iseq_insn_bytesize(pc);
+    const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
+    return len1 < size && rb_iseq_insn_at(pc + len1) == BIN(leave) &&
+        len1 + rb_iseq_insn_bytesize(pc + len1) == size;
 }
 
 // Return an rb_builtin_function if the iseq contains only that builtin function.
@@ -230,7 +233,7 @@ const struct rb_builtin_function *
 rb_yjit_builtin_function(const rb_iseq_t *iseq)
 {
     if (invokebuiltin_delegate_leave_p(iseq)) {
-        return (const struct rb_builtin_function *)ISEQ_BODY(iseq)->iseq_encoded[1];
+        return (const struct rb_builtin_function *)rb_iseq_operand(ISEQ_BODY(iseq)->iseq_encoded, 0);
     }
     else {
         return NULL;

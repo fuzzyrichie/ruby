@@ -192,7 +192,7 @@ fn test_function_stub_profiles_before_compiling() {
         if opcode == YARVINSN_zjit_opt_plus {
             break insn_idx as usize;
         }
-        insn_idx += insn_len(opcode as usize);
+        insn_idx += unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(target_iseq, insn_idx)) };
     };
 
     // Every remaining stub hit in the profiling window should interpret the callee

@@ -146,6 +146,7 @@ static inline const zjit_jit_frame_t *CFP_ZJIT_FRAME(const rb_control_frame_t *c
 #endif // #if USE_ZJIT
 
 #define rb_zjit_enabled_p (rb_zjit_entry != 0)
+int rb_zjit_insn_to_bare_insn(int insn);
 
 // Return true if a given CFP has ZJIT's JITFrame.
 static inline bool

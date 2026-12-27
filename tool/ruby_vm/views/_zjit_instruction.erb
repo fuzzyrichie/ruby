@@ -11,10 +11,11 @@ INSN_ENTRY(<%= insn.name %>)
 %# profiled too. This is equivalent because opt_case_dispatch only takes the
 %# jump table when `===` is not redefined for the key.
 % if insn.name == 'zjit_opt_case_dispatch'
-    ADD_PC(<%= insn.width %>);
-%   insn.operands.each_with_index do |ope, i|
-    <%= ope[:decl] %> = (<%= ope[:type] %>)GET_OPERAND(<%= i + 1 %>);
+    const rb_code_t *operand_pc = GET_PC() + ISEQ_OPCODE_WIDTH;
+%   insn.operands.each do |ope|
+    <%= ope[:decl] %> = <%= insn.decode_operand(ope, 'operand_pc') %>;
 %   end
+    SET_PC(operand_pc);
     INC_SP(<%= insn.call_attribute('sp_inc') %>);
 % else
     DISPATCH_ORIGINAL_INSN(<%= insn.jump_destination %>);

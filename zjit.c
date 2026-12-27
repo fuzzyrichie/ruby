@@ -21,6 +21,7 @@
 #include "probes_helper.h"
 #include "constant.h"
 #include "iseq.h"
+#include "iseq_code.h"
 #include "ruby/debug.h"
 #include "internal/cont.h"
 #include "internal/jit.h"
@@ -193,17 +194,17 @@ extern VALUE *rb_vm_base_ptr(struct rb_control_frame_struct *cfp);
 void
 rb_zjit_profile_enable(const rb_iseq_t *iseq)
 {
-    // This table encodes an opcode into the instruction's address
-    const void *const *insn_table = rb_vm_get_insns_address_table();
+    rb_code_t *const encoded = ISEQ_BODY(iseq)->iseq_encoded;
+    const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
 
-    unsigned int insn_idx = 0;
-    while (insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
-        int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
+    for (unsigned int insn_idx = 0; insn_idx < size;) {
+        rb_code_t *pc = encoded + insn_idx;
+        int insn = rb_iseq_insn_at(pc);
         int zjit_insn = vm_bare_insn_to_zjit_insn(insn);
         if (insn != zjit_insn) {
-            ISEQ_BODY(iseq)->iseq_encoded[insn_idx] = vm_insn_repack_insn(ISEQ_BODY(iseq)->iseq_encoded[insn_idx], (VALUE)insn_table[zjit_insn]);
+            rb_iseq_insn_write(pc, zjit_insn);
         }
-        insn_idx += insn_len(insn);
+        insn_idx += rb_iseq_insn_bytesize(pc);
     }
 }
 
@@ -231,17 +232,17 @@ rb_zjit_iseq_has_profiled_enough(const rb_iseq_t *iseq)
 void
 rb_zjit_profile_disable(const rb_iseq_t *iseq)
 {
-    // This table encodes an opcode into the instruction's address
-    const void *const *insn_table = rb_vm_get_insns_address_table();
+    rb_code_t *const encoded = ISEQ_BODY(iseq)->iseq_encoded;
+    const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
 
-    unsigned int insn_idx = 0;
-    while (insn_idx < iseq_body_iseq_size(ISEQ_BODY(iseq))) {
-        int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
+    for (unsigned int insn_idx = 0; insn_idx < size;) {
+        rb_code_t *pc = encoded + insn_idx;
+        int insn = rb_iseq_insn_at(pc);
         int bare_insn = vm_zjit_insn_to_bare_insn(insn);
         if (insn != bare_insn) {
-            ISEQ_BODY(iseq)->iseq_encoded[insn_idx] = vm_insn_repack_insn(ISEQ_BODY(iseq)->iseq_encoded[insn_idx], (VALUE)insn_table[bare_insn]);
+            rb_iseq_insn_write(pc, bare_insn);
         }
-        insn_idx += insn_len(insn);
+        insn_idx += rb_iseq_insn_bytesize(pc);
     }
 }
 
@@ -256,12 +257,9 @@ rb_zjit_insn_to_bare_insn(int insn)
 void
 rb_zjit_iseq_insn_set(const rb_iseq_t *iseq, unsigned int insn_idx, enum ruby_vminsn_type bare_insn)
 {
-#if RUBY_DEBUG
-    int insn = rb_vm_insn_addr2opcode((void *)ISEQ_BODY(iseq)->iseq_encoded[insn_idx]);
-    RUBY_ASSERT(vm_zjit_insn_to_bare_insn(insn) == (int)bare_insn);
-#endif
-    const void *const *insn_table = rb_vm_get_insns_address_table();
-    ISEQ_BODY(iseq)->iseq_encoded[insn_idx] = vm_insn_repack_insn(ISEQ_BODY(iseq)->iseq_encoded[insn_idx], (VALUE)insn_table[bare_insn]);
+    rb_code_t *pc = ISEQ_BODY(iseq)->iseq_encoded + insn_idx;
+    RUBY_ASSERT(vm_zjit_insn_to_bare_insn(rb_iseq_insn_at(pc)) == (int)bare_insn);
+    rb_iseq_insn_write(pc, bare_insn);
 }
 
 void
@@ -360,8 +358,15 @@ rb_zjit_iseq_tracing_currently_enabled(void)
 }
 
 bool
-rb_zjit_insn_leaf(int insn, const VALUE *opes)
+rb_zjit_insn_leaf(int insn, const rb_code_t *pc)
 {
+    VALUE opes[8];
+    const int count = insn_len(insn) - 1;
+
+    RUBY_ASSERT(count <= (int)numberof(opes));
+    for (int i = 0; i < count; i++) {
+        opes[i] = rb_iseq_operand(pc, i);
+    }
     return insn_leaf(insn, opes);
 }
 

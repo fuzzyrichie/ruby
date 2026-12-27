@@ -514,19 +514,14 @@ pub extern "C" fn rb_yjit_constant_ic_update(iseq: *const rb_iseq_t, ic: IC, ins
         // Ensure that the instruction the insn_idx is pointing to is in
         // fact a opt_getconstant_path instruction.
         assert_eq!(
-            unsafe {
-                let opcode_pc = code.add(insn_idx.as_usize());
-                let translated_opcode: VALUE = opcode_pc.read();
-                rb_vm_insn_decode(translated_opcode)
-            },
+            unsafe { rb_iseq_bare_opcode_at_pc(iseq, code.add(insn_idx.as_usize())) },
             YARVINSN_opt_getconstant_path.try_into().unwrap()
         );
 
         // Find the matching opt_getinlinecache and invalidate all the blocks there
         // RUBY_ASSERT(insn_op_type(BIN(opt_getinlinecache), 1) == TS_IC);
 
-        let ic_pc = unsafe { code.add(insn_idx.as_usize() + 1) };
-        let ic_operand: IC = unsafe { ic_pc.read() }.as_mut_ptr();
+        let ic_operand: IC = unsafe { rb_jit_get_arg(code.add(insn_idx.as_usize()), 0) }.as_mut_ptr();
 
         if ic == ic_operand {
             for block in take_version_list(BlockId {

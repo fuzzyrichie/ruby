@@ -925,7 +925,7 @@ fn rb_yjit_gen_stats_dict(key: VALUE) -> VALUE {
 /// and line samples. Their length should be the same, however the data stored in
 /// them is different.
 #[no_mangle]
-pub extern "C" fn rb_yjit_record_exit_stack(exit_pc: *const VALUE)
+pub extern "C" fn rb_yjit_record_exit_stack(exit_pc: *const rb_code_t)
 {
     // Return if YJIT is not enabled
     if !yjit_enabled_p() {
@@ -946,14 +946,14 @@ pub extern "C" fn rb_yjit_record_exit_stack(exit_pc: *const VALUE)
         }
     }
 
-    // rb_vm_insn_addr2opcode won't work in cargo test --all-features
+    // rb_jit_insn_at won't work in cargo test --all-features
     // because it's a C function. Without insn call, this function is useless
     // so wrap the whole thing in a not test check.
     let _ = exit_pc;
     #[cfg(not(test))]
     {
         // Get the opcode from the encoded insn handler at this PC
-        let insn = unsafe { rb_vm_insn_addr2opcode((*exit_pc).as_ptr()) };
+        let insn = unsafe { rb_jit_insn_at(exit_pc) };
 
         // Use the same buffer size as Stackprof.
         const BUFF_LEN: usize = 2048;
@@ -1082,11 +1082,11 @@ pub extern "C" fn rb_yjit_collect_binding_set() {
 }
 
 #[no_mangle]
-pub extern "C" fn rb_yjit_count_side_exit_op(exit_pc: *const VALUE) -> *const VALUE {
+pub extern "C" fn rb_yjit_count_side_exit_op(exit_pc: *const rb_code_t) -> *const rb_code_t {
     #[cfg(not(test))]
     unsafe {
         // Get the opcode from the encoded insn handler at this PC
-        let opcode = rb_vm_insn_addr2opcode((*exit_pc).as_ptr());
+        let opcode = rb_jit_insn_at(exit_pc);
 
         // Increment the exit op count for this opcode
         EXIT_OP_COUNT[opcode as usize] += 1;

@@ -143,7 +143,7 @@ fn annotate_builtin_method(props_map: &mut HashMap<*mut c_void, FnProperties>, c
                opcode == YARVINSN_opt_invokebuiltin_delegate as i32 ||
                opcode == YARVINSN_opt_invokebuiltin_delegate_leave as i32 {
                 // The first operand is the builtin function pointer
-                let bf_value = *pc.add(1);
+                let bf_value = rb_jit_get_arg(pc, 0);
                 let bf_ptr: *const rb_builtin_function = bf_value.as_ptr();
 
                 if func_ptr.is_null() {
@@ -156,7 +156,7 @@ fn annotate_builtin_method(props_map: &mut HashMap<*mut c_void, FnProperties>, c
             }
 
             // Move to the next instruction using the proper length
-            insn_idx = insn_idx.saturating_add(rb_insn_len(VALUE(opcode as usize)).try_into().unwrap());
+            insn_idx = insn_idx.saturating_add(rb_jit_insn_len_at(pc));
         }
 
         // Only insert the properties if its iseq has exactly one invokebuiltin instruction

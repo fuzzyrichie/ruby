@@ -582,6 +582,7 @@ pub struct rb_code_location_struct {
 }
 pub type rb_code_location_t = rb_code_location_struct;
 pub type rb_const_path_t = usize;
+pub type rb_code_t = u8;
 pub type rb_num_t = ::std::os::raw::c_ulong;
 pub type rb_snum_t = ::std::os::raw::c_long;
 pub const RUBY_TAG_NONE: ruby_tag_type = 0;
@@ -660,7 +661,6 @@ pub struct rb_iseq_variable {
     pub script_lines: VALUE,
     pub coverage: VALUE,
     pub pc2branchindex: VALUE,
-    pub original_iseq: *mut VALUE,
     pub mandatory_only_iseq: *const rb_iseq_struct,
 }
 pub type rb_iseq_events_t = u16;
@@ -668,7 +668,7 @@ pub type rb_iseq_events_t = u16;
 #[repr(align(4))]
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_insn_info {
-    pub _bindgen_opaque_blob: [u32; 2usize],
+    pub _bindgen_opaque_blob: [u32; 3usize],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1284,13 +1284,6 @@ pub struct rb_iseq_param_word__bindgen_ty_1 {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union rb_iseq_constant_body__bindgen_ty_1 {
-    pub info: *const iseq_insn_info,
-    pub node_ids: *const u8,
-    pub bytes: [u8; 8usize],
-}
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub union rb_iseq_constant_body__bindgen_ty_2 {
     pub list: *mut u8,
     pub single: [u8; 8usize],
 }
@@ -1402,7 +1395,7 @@ impl rb_block {
 }
 #[repr(C)]
 pub struct rb_control_frame_struct {
-    pub pc: *const VALUE,
+    pub pc: *const rb_code_t,
     pub sp: *mut VALUE,
     pub _iseq: *const rb_iseq_t,
     pub self_: VALUE,
@@ -2033,7 +2026,7 @@ pub type ruby_vminsn_type = u32;
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct iseq_compile_data {
-    pub _bindgen_opaque_blob: [u64; 25usize],
+    pub _bindgen_opaque_blob: [u64; 23usize],
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -2046,28 +2039,6 @@ pub struct iseq_compile_data__bindgen_ty_1 {
 pub struct iseq_compile_data__bindgen_ty_2 {
     pub storage_head: *mut iseq_compile_data_storage,
     pub storage_current: *mut iseq_compile_data_storage,
-}
-pub const CATCH_TYPE_RESCUE: rb_catch_type = 3;
-pub const CATCH_TYPE_ENSURE: rb_catch_type = 5;
-pub const CATCH_TYPE_RETRY: rb_catch_type = 7;
-pub const CATCH_TYPE_BREAK: rb_catch_type = 9;
-pub const CATCH_TYPE_REDO: rb_catch_type = 11;
-pub const CATCH_TYPE_NEXT: rb_catch_type = 13;
-pub type rb_catch_type = u32;
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct iseq_catch_table_entry {
-    pub type_: rb_catch_type,
-    pub iseq: *mut rb_iseq_t,
-    pub start: ::std::os::raw::c_uint,
-    pub end: ::std::os::raw::c_uint,
-    pub cont: ::std::os::raw::c_uint,
-    pub sp: ::std::os::raw::c_uint,
-}
-#[repr(C, packed)]
-pub struct iseq_catch_table {
-    pub size: ::std::os::raw::c_uint,
-    pub entries: __IncompleteArrayField<iseq_catch_table_entry>,
 }
 #[repr(C)]
 #[derive(Debug)]
@@ -2099,7 +2070,7 @@ pub type defined_type = u32;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct zjit_jit_frame {
-    pub pc: *const VALUE,
+    pub pc: *const rb_code_t,
     pub iseq: *const rb_iseq_t,
     pub stack_map: *const u8,
 }
@@ -2396,7 +2367,6 @@ unsafe extern "C" {
     pub fn rb_float_div(x: VALUE, y: VALUE) -> VALUE;
     pub fn rb_flo_to_i(num: VALUE) -> VALUE;
     pub fn rb_fix_aref(fix: VALUE, idx: VALUE) -> VALUE;
-    pub fn rb_vm_insn_addr2opcode(addr: *const ::std::os::raw::c_void) -> ::std::os::raw::c_int;
     pub fn rb_iseq_line_no(iseq: *const rb_iseq_t, pos: usize) -> ::std::os::raw::c_int;
     pub fn rb_iseqw_to_iseq(iseqw: VALUE) -> *const rb_iseq_t;
     pub fn rb_iseq_label(iseq: *const rb_iseq_t) -> VALUE;
@@ -2441,6 +2411,7 @@ unsafe extern "C" {
         alloc_size_out: *mut usize,
         flags_out: *mut VALUE,
     );
+    pub fn rb_zjit_insn_to_bare_insn(insn: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
     pub fn rb_profile_frames(
         start: ::std::os::raw::c_int,
         limit: ::std::os::raw::c_int,
@@ -2457,7 +2428,6 @@ unsafe extern "C" {
     pub static rb_zjit_runtime_offsets: rb_zjit_runtime_offsets;
     pub fn rb_zjit_reserve_low_addr_space(size: usize) -> *mut ::std::os::raw::c_void;
     pub fn rb_zjit_profile_disable(iseq: *const rb_iseq_t);
-    pub fn rb_zjit_insn_to_bare_insn(insn: ::std::os::raw::c_int) -> ::std::os::raw::c_int;
     pub fn rb_zjit_iseq_set_jit_entry(
         iseq: *const rb_iseq_t,
         code_ptr: *mut ::std::os::raw::c_void,
@@ -2475,7 +2445,7 @@ unsafe extern "C" {
     pub fn rb_zjit_defined_ivar(obj: VALUE, id: ID, pushval: VALUE) -> VALUE;
     pub fn rb_zjit_method_tracing_currently_enabled() -> bool;
     pub fn rb_zjit_iseq_tracing_currently_enabled() -> bool;
-    pub fn rb_zjit_insn_leaf(insn: ::std::os::raw::c_int, opes: *const VALUE) -> bool;
+    pub fn rb_zjit_insn_leaf(insn: ::std::os::raw::c_int, pc: *const rb_code_t) -> bool;
     pub fn rb_zjit_iseq_params(iseq: *const rb_iseq_t) -> rb_iseq_parameters;
     pub fn rb_zjit_local_id(iseq: *const rb_iseq_t, idx: ::std::os::raw::c_uint) -> ID;
     pub fn rb_zjit_iseq_ensure_covers_p(
@@ -2527,12 +2497,19 @@ unsafe extern "C" {
     pub fn rb_fix_to_s(x: VALUE) -> VALUE;
     pub fn rb_mod_to_s(klass: VALUE) -> VALUE;
     pub fn rb_iseq_encoded_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
-    pub fn rb_iseq_pc_at_idx(iseq: *const rb_iseq_t, insn_idx: u32) -> *mut VALUE;
-    pub fn rb_iseq_opcode_at_pc(iseq: *const rb_iseq_t, pc: *const VALUE) -> ::std::os::raw::c_int;
+    pub fn rb_jit_iseq_word_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
+    pub fn rb_iseq_pc_at_idx(iseq: *const rb_iseq_t, insn_idx: u32) -> *mut rb_code_t;
+    pub fn rb_iseq_opcode_at_pc(
+        iseq: *const rb_iseq_t,
+        pc: *const rb_code_t,
+    ) -> ::std::os::raw::c_int;
     pub fn rb_iseq_bare_opcode_at_pc(
         iseq: *const rb_iseq_t,
-        pc: *const VALUE,
+        pc: *const rb_code_t,
     ) -> ::std::os::raw::c_int;
+    pub fn rb_jit_insn_at(pc: *const rb_code_t) -> ::std::os::raw::c_int;
+    pub fn rb_jit_insn_len_at(pc: *const rb_code_t) -> ::std::os::raw::c_uint;
+    pub fn rb_jit_get_arg(pc: *const rb_code_t, n: ::std::os::raw::c_int) -> VALUE;
     pub fn rb_RSTRING_LEN(str_: VALUE) -> rb_len_t;
     pub fn rb_RSTRING_PTR(str_: VALUE) -> *mut ::std::os::raw::c_char;
     pub fn rb_insn_name(insn: VALUE) -> *const ::std::os::raw::c_char;
@@ -2576,7 +2553,7 @@ unsafe extern "C" {
     pub fn rb_get_iseq_body_local_iseq(iseq: *const rb_iseq_t) -> *const rb_iseq_t;
     pub fn rb_get_iseq_body_parent_iseq(iseq: *const rb_iseq_t) -> *const rb_iseq_t;
     pub fn rb_get_iseq_body_local_table_size(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
-    pub fn rb_get_iseq_body_iseq_encoded(iseq: *const rb_iseq_t) -> *mut VALUE;
+    pub fn rb_get_iseq_body_iseq_encoded(iseq: *const rb_iseq_t) -> *mut rb_code_t;
     pub fn rb_get_iseq_body_stack_max(iseq: *const rb_iseq_t) -> ::std::os::raw::c_uint;
     pub fn rb_get_iseq_body_type(iseq: *const rb_iseq_t) -> rb_iseq_type;
     pub fn rb_get_iseq_flags_has_lead(iseq: *const rb_iseq_t) -> bool;
@@ -2602,7 +2579,7 @@ unsafe extern "C" {
     pub fn rb_get_iseq_body_param_opt_table(iseq: *const rb_iseq_t) -> *const VALUE;
     pub fn rb_get_ec_cfp(ec: *const rb_execution_context_t) -> *mut rb_control_frame_struct;
     pub fn rb_get_cfp_iseq(cfp: *mut rb_control_frame_struct) -> *const rb_iseq_t;
-    pub fn rb_get_cfp_pc(cfp: *mut rb_control_frame_struct) -> *mut VALUE;
+    pub fn rb_get_cfp_pc(cfp: *mut rb_control_frame_struct) -> *mut rb_code_t;
     pub fn rb_get_cfp_sp(cfp: *mut rb_control_frame_struct) -> *mut VALUE;
     pub fn rb_get_cfp_self(cfp: *mut rb_control_frame_struct) -> VALUE;
     pub fn rb_get_cfp_ep(cfp: *mut rb_control_frame_struct) -> *mut VALUE;
@@ -2619,7 +2596,7 @@ unsafe extern "C" {
     pub fn rb_yarv_ary_entry_internal(ary: VALUE, offset: rb_len_t) -> VALUE;
     pub fn rb_jit_array_len(a: VALUE) -> rb_len_t;
     pub fn rb_jit_ruby2_keywords_splat_p(obj: VALUE) -> usize;
-    pub fn rb_set_cfp_pc(cfp: *mut rb_control_frame_struct, pc: *const VALUE);
+    pub fn rb_set_cfp_pc(cfp: *mut rb_control_frame_struct, pc: *const rb_code_t);
     pub fn rb_set_cfp_sp(cfp: *mut rb_control_frame_struct, sp: *mut VALUE);
     pub fn rb_jit_shape_complex_p(shape_id: shape_id_t) -> bool;
     pub fn rb_jit_multi_ractor_p() -> bool;

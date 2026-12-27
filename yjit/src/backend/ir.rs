@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::convert::From;
 use std::mem::take;
+use crate::cruby::rb_code_t;
 use crate::codegen::{gen_counted_exit, gen_outlined_exit};
 use crate::cruby::{vm_stack_canary, SIZEOF_VALUE_I32, VALUE, VM_ENV_DATA_SIZE};
 use crate::virtualmem::CodePtr;
@@ -971,7 +972,7 @@ impl fmt::Debug for Insn {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SideExitContext {
     /// PC of the instruction being compiled
-    pub pc: *mut VALUE,
+    pub pc: *mut rb_code_t,
 
     /// Context fields used by get_generic_ctx()
     pub stack_size: u8,
@@ -983,7 +984,7 @@ pub struct SideExitContext {
 
 impl SideExitContext {
     /// Convert PC and Context into SideExitContext
-    pub fn new(pc: *mut VALUE, ctx: Context) -> Self {
+    pub fn new(pc: *mut rb_code_t, ctx: Context) -> Self {
         let exit_ctx = SideExitContext {
             pc,
             stack_size: ctx.get_stack_size(),
@@ -1044,7 +1045,7 @@ pub struct Assembler {
     pub(super) side_exits: HashMap<SideExitContext, CodePtr>,
 
     /// PC for Target::SideExit
-    side_exit_pc: Option<*mut VALUE>,
+    side_exit_pc: Option<*mut rb_code_t>,
 
     /// Stack size for Target::SideExit
     side_exit_stack_size: Option<u8>,
@@ -1099,7 +1100,7 @@ impl Assembler
     }
 
     /// Set a context for generating side exits
-    pub fn set_side_exit_context(&mut self, pc: *mut VALUE, stack_size: u8) {
+    pub fn set_side_exit_context(&mut self, pc: *mut rb_code_t, stack_size: u8) {
         self.side_exit_pc = Some(pc);
         self.side_exit_stack_size = Some(stack_size);
     }

@@ -4476,10 +4476,13 @@ rb_iseq_defined_string(enum defined_type type)
     return rb_fstring_cstr(estr);
 }
 
-// Decode an instruction number to its bare insn, also for trace instructions.
+// Decode an instruction number to its bare insn, also for trace and zjit instructions.
 int
 rb_vm_insn_decode(const VALUE opcode)
 {
+#if USE_ZJIT
+    if (opcode >= VM_BARE_INSTRUCTION_SIZE * 2) return rb_zjit_insn_to_bare_insn((int)opcode);
+#endif
     RUBY_ASSERT(opcode < VM_BARE_INSTRUCTION_SIZE * 2);
     return (int)(opcode % VM_BARE_INSTRUCTION_SIZE);
 }
@@ -4492,7 +4495,7 @@ encoded_iseq_trace_instrument(rb_code_t *pc, rb_iseq_events_t turnon, bool remai
     const int current = rb_iseq_insn_at(pc);
     int insn = rb_vm_insn_decode(current);
 
-    if (remain_traced && current >= VM_BARE_INSTRUCTION_SIZE) {
+    if (remain_traced && current >= VM_BARE_INSTRUCTION_SIZE && current < VM_BARE_INSTRUCTION_SIZE * 2) {
         turnon = 1;
     }
     // When tracing :return events, we convert opt_invokebuiltin_delegate_leave + leave into

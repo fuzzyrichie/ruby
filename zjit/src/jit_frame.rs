@@ -1,3 +1,4 @@
+use crate::cruby::rb_code_t;
 use std::alloc::{handle_alloc_error, Layout};
 use std::ptr;
 
@@ -227,7 +228,7 @@ impl StackMapWriter {
 impl JITFrame {
     /// Allocate a JITFrame with an empty stack map, register it with ZJITState,
     /// and return a raw pointer that remains valid for the lifetime of the process.
-    fn alloc(pc: *const VALUE, iseq: IseqPtr, materialize_block_code: bool) -> *const Self {
+    fn alloc(pc: *const rb_code_t, iseq: IseqPtr, materialize_block_code: bool) -> *const Self {
         let raw_ptr: *mut Self = alloc_jit_frame_memory(Layout::new::<JITFrame>()).cast();
         unsafe {
             ptr::write(raw_ptr, JITFrame {
@@ -268,7 +269,7 @@ impl JITFrame {
     }
 
     /// Create a JITFrame for an ISEQ frame.
-    pub fn new_iseq(pc: *const VALUE, iseq: IseqPtr) -> *const Self {
+    pub fn new_iseq(pc: *const rb_code_t, iseq: IseqPtr) -> *const Self {
         let materialize_block_code = !iseq_may_write_block_code(iseq);
         Self::alloc(pc, iseq, materialize_block_code)
     }
@@ -291,7 +292,7 @@ pub struct PendingJITFrame(JITFrame);
 
 impl PendingJITFrame {
     /// Describe a JITFrame for an ISEQ frame without allocating it.
-    pub fn new_iseq(pc: *const VALUE, iseq: IseqPtr) -> Self {
+    pub fn new_iseq(pc: *const rb_code_t, iseq: IseqPtr) -> Self {
         let materialize_block_code = !iseq_may_write_block_code(iseq);
         Self(JITFrame {
             pc,

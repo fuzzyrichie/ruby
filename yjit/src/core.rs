@@ -3727,8 +3727,8 @@ fn delete_empty_defer_block(branch: &Branch, new_block: &Block, target_ctx: Cont
             // The block is empty when iseq_range is one instruction long.
             let range = &housing_block.iseq_range;
             let iseq = housing_block.iseq.get();
-            let start_opcode = iseq_opcode_at_idx(iseq, range.start.into()) as usize;
-            let empty_end = range.start + insn_len(start_opcode) as IseqIdx;
+            let start_pc = unsafe { rb_iseq_pc_at_idx(iseq, range.start.into()) };
+            let empty_end = range.start + unsafe { rb_jit_insn_len_at(start_pc) } as IseqIdx;
             range.end == empty_end
         }
     {

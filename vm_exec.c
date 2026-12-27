@@ -40,9 +40,6 @@ static void vm_analysis_insn(int insn);
 #endif
 /* #define DECL_SC_REG(r, reg) VALUE reg_##r */
 
-#if USE_YJIT || USE_ZJIT
-# error the JIT compilers do not support variable length instructions, configure with --disable-yjit --disable-zjit
-#endif
 
 #if !OPT_CALL_THREADED_CODE
 static VALUE

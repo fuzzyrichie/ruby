@@ -74,8 +74,9 @@
 /* The offsets vm_exec_core's handlers have from its dispatch base label. */
 const int *const *rb_vm_insn_offset_tables(void); /* plain, then wide */
 extern int rb_iseq_opcode_bias;           /* from that label to what opcodes count from */
-extern int16_t rb_iseq_insn_opcode[2][256]; /* [wide][instruction] to opcode */
-extern uint8_t rb_iseq_opcode_insn[0x10000]; /* opcode to instruction */
+#define ISEQ_INSN_MAX 512
+extern int16_t rb_iseq_insn_opcode[2][ISEQ_INSN_MAX]; /* [wide][instruction] to opcode */
+extern uint16_t rb_iseq_opcode_insn[0x10000]; /* opcode to instruction */
 #endif
 
 /* The opcode at pc, as it is in the code. */

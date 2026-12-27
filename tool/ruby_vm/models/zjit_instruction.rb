@@ -40,6 +40,10 @@ class RubyVM::ZJITInstruction
     return @orig.call_attribute(x)
   end
 
+  def decode_operand(ope, cursor)
+    return @orig.decode_operand(ope, cursor)
+  end
+
   def rets
     return ['...']
   end

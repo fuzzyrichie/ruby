@@ -19,12 +19,12 @@
 #include "insns.inc"
 #include "insns_info.inc"
 
-STATIC_ASSERT(iseq_insn_fits_in_a_byte, VM_INSTRUCTION_SIZE <= 256);
+STATIC_ASSERT(iseq_insn_max, VM_INSTRUCTION_SIZE <= ISEQ_INSN_MAX);
 
 #if OPT_DIRECT_THREADED_CODE
 int rb_iseq_opcode_bias;
-int16_t rb_iseq_insn_opcode[2][256];
-uint8_t rb_iseq_opcode_insn[0x10000];
+int16_t rb_iseq_insn_opcode[2][ISEQ_INSN_MAX];
+uint16_t rb_iseq_opcode_insn[0x10000];
 #endif
 
 /* Must run before any iseq is compiled. */
@@ -55,7 +55,7 @@ rb_vm_encoded_insn_data_table_init(void)
             if (wide && offsets[wide][i] == offsets[0][i]) continue;
             if (used[(uint16_t)opcode]) rb_bug("%s shares its handler with %s", insn_name(i), insn_name(rb_iseq_opcode_insn[(uint16_t)opcode]));
             used[(uint16_t)opcode] = true;
-            rb_iseq_opcode_insn[(uint16_t)opcode] = (uint8_t)i;
+            rb_iseq_opcode_insn[(uint16_t)opcode] = (uint16_t)i;
         }
     }
 #endif

@@ -434,7 +434,7 @@ pub(crate) mod hir_build_tests {
             if opcode == expected_opcode {
                 return true;
             }
-            insn_idx += insn_len(opcode as usize);
+            insn_idx += unsafe { rb_jit_insn_len_at(pc) };
         }
         false
     }

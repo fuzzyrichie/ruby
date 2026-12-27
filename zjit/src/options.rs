@@ -163,7 +163,8 @@ pub struct Options {
     pub max_versions: usize,
 
     /// Per-callee size threshold for inlining, measured as the callee's YARV bytecode size
-    /// (see `get_iseq_encoded_size`). Callees larger than this are rejected by `should_inline`.
+    /// in words (see `rb_jit_iseq_word_size`). Callees larger than this are rejected by
+    /// `should_inline`.
     /// 0 disables inlining entirely.
     ///
     /// Note: this is a different unit than `inline_budget`; see that field's doc comment.

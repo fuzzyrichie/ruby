@@ -3297,9 +3297,20 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
     // NOTE: If an ISEQ has an optional keyword parameter with a default value that requires
     // computation, the ISEQ will always have more than two instructions and won't be inlined.
 
+    // Exactly two instructions: each is at least an opcode long, and at most
+    // an opcode and one unescaped operand.
+    let iseq_size = unsafe { get_iseq_encoded_size(iseq) };
+    if iseq_size > 16 {
+        return None;
+    }
+
     // Get the first two instructions
+    let first_len = unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, 0)) };
+    if first_len >= iseq_size {
+        return None;
+    }
     let first_insn = iseq_opcode_at_idx(iseq, 0);
-    let second_insn = iseq_opcode_at_idx(iseq, insn_len(first_insn as usize));
+    let second_insn = iseq_opcode_at_idx(iseq, first_len);
 
     // Extract the return value if known
     if second_insn != YARVINSN_leave {
@@ -3307,8 +3318,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
     }
     // Make sure the leave is the final instruction. Otherwise this is a
     // non-trivial ISEQ that should go through the general inliner.
-    let iseq_size = unsafe { get_iseq_encoded_size(iseq) };
-    if insn_len(first_insn as usize) + insn_len(second_insn as usize) != iseq_size {
+    if first_len + unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, first_len)) } != iseq_size {
         return None;
     }
     match first_insn {
@@ -3327,7 +3337,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
                 return None;
             }
 
-            let ep_offset = unsafe { *rb_iseq_pc_at_idx(iseq, 1) }.as_u32();
+            let ep_offset = get_arg(unsafe { rb_iseq_pc_at_idx(iseq, 0) }, 0).as_u32();
             let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
 
             // Only inline if the local is a parameter (not a method-defined local) as we are indexing args.
@@ -3345,7 +3355,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
             None
         }
         YARVINSN_putnil => Some(IseqReturn::Value(Qnil)),
-        YARVINSN_putobject => Some(IseqReturn::Value(unsafe { *rb_iseq_pc_at_idx(iseq, 1) })),
+        YARVINSN_putobject => Some(IseqReturn::Value(get_arg(unsafe { rb_iseq_pc_at_idx(iseq, 0) }, 0))),
         YARVINSN_putobject_INT2FIX_0_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(0))),
         YARVINSN_putobject_INT2FIX_1_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(1))),
         // We don't support invokeblock for now. Such ISEQs are likely not used by blocks anyway.
@@ -3378,7 +3388,7 @@ fn can_direct_invoke_block(flags: u32) -> bool {
 fn iseq_has_literal_block_with_return(iseq: IseqPtr) -> bool {
     use crate::codegen::iseq_any_insn;
     iseq_any_insn(iseq, |pc, opcode| opcode == YARVINSN_send && {
-        let block_iseq: IseqPtr = unsafe { *pc.add(2) }.as_iseq();
+        let block_iseq: IseqPtr = get_arg(pc, 1).as_iseq();
         !block_iseq.is_null() && block_iseq_has_return(block_iseq)
     })
 }
@@ -3386,7 +3396,7 @@ fn iseq_has_literal_block_with_return(iseq: IseqPtr) -> bool {
 /// Return true if the block ISEQ may do a non-local `return`
 fn block_iseq_has_return(iseq: IseqPtr) -> bool {
     crate::codegen::iseq_any_insn(iseq, |pc, opcode| opcode == YARVINSN_throw && {
-        let throw_state = unsafe { *pc.add(1) }.as_u32();
+        let throw_state = get_arg(pc, 0).as_u32();
         throw_state & VM_THROW_STATE_MASK == RUBY_TAG_RETURN && throw_state & VM_THROW_NO_ESCAPE_FLAG == 0
     })
 }
@@ -6602,7 +6612,7 @@ impl Function {
         }
 
         // Check callee bytecode size against threshold.
-        let callee_size = unsafe { get_iseq_encoded_size(callee_iseq) } as usize;
+        let callee_size = unsafe { rb_jit_iseq_word_size(callee_iseq) } as usize;
         if callee_size > threshold {
             incr_counter!(inline_reject_too_large);
             return false;
@@ -6746,7 +6756,7 @@ impl Function {
                 // following the call, so label the block with that index rather than
                 // the enclosing block's start.
                 let call_state = self.frame_state(state);
-                let continuation = self.new_block(call_state.insn_idx() as u32 + insn_len(call_state.get_opcode() as usize));
+                let continuation = self.new_block(call_state.insn_idx() as u32 + call_state.insn_len());
 
                 // Inlining works top-down: a method's own calls only become inlinable in a
                 // later fixed-point iteration, except for its `yield`s to a literal block that
@@ -7013,7 +7023,7 @@ impl Function {
         if yielder.blockiseq != block_pop.iseq {
             return None;
         }
-        let yield_epc = u32::try_from(yield_state.insn_idx()).unwrap() + insn_len(YARVINSN_invokeblock.to_usize());
+        let yield_epc = u32::try_from(yield_state.insn_idx()).unwrap() + yield_state.insn_len();
         if unsafe { rb_zjit_iseq_ensure_covers_p(yielder.pop.iseq, yield_epc) } {
             return None;
         }
@@ -9750,7 +9760,7 @@ pub struct FrameState {
     pub iseq: IseqPtr,
     insn_idx: YarvInsnIdx,
     // Ruby bytecode instruction pointer
-    pub pc: *const VALUE,
+    pub pc: *const rb_code_t,
 
     stack: Vec<InsnId>,
 
@@ -9835,7 +9845,7 @@ pub struct FrameStatePrinter<'a> {
 
 impl FrameState {
     fn new(iseq: IseqPtr) -> FrameState {
-        FrameState { iseq, pc: std::ptr::null::<VALUE>(), insn_idx: 0, stack: vec![], locals: vec![], caller: None, depth: 0, spilled_locals: LocalSet::with_capacity(0) }
+        FrameState { iseq, pc: std::ptr::null::<rb_code_t>(), insn_idx: 0, stack: vec![], locals: vec![], caller: None, depth: 0, spilled_locals: LocalSet::with_capacity(0) }
     }
 
     /// Construct a `FrameState` for an inlined callee. `caller` is the `InsnId`
@@ -9928,6 +9938,11 @@ impl FrameState {
         args
     }
 
+    /// Length in bytes of the current instruction
+    pub fn insn_len(&self) -> u32 {
+        unsafe { rb_jit_insn_len_at(self.pc) }
+    }
+
     /// Get the opcode for the current instruction
     pub fn get_opcode(&self) -> i32 {
         unsafe { rb_iseq_opcode_at_pc(self.iseq, self.pc) }
@@ -9941,7 +9956,9 @@ impl FrameState {
 impl Display for FrameStatePrinter<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let inner = self.inner;
-        write!(f, "FrameState {{ pc: {:?}, stack: ", self.ptr_map.map_ptr(inner.pc))?;
+        // Number code pointers like any other pointer: their pointee is a byte, but
+        // an instruction's address says nothing about its alignment.
+        write!(f, "FrameState {{ pc: {:?}, stack: ", self.ptr_map.map_ptr(inner.pc.cast::<VALUE>()))?;
         write_vec(f, &inner.stack)?;
         write!(f, ", locals: [")?;
         for (idx, local) in inner.locals.iter().enumerate() {
@@ -9973,7 +9990,7 @@ fn iseq_any_throw(iseq: IseqPtr, pred: impl Fn(u32, u32) -> bool) -> bool {
     while insn_idx < encoded_size {
         let pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
         let opcode = unsafe { rb_iseq_bare_opcode_at_pc(iseq, pc) } as u32;
-        let next_idx = insn_idx + insn_len(opcode as usize);
+        let next_idx = insn_idx + unsafe { rb_jit_insn_len_at(pc) };
         if opcode == YARVINSN_throw && pred(get_arg(pc, 0).as_u32(), next_idx) {
             return true;
         }
@@ -9983,8 +10000,8 @@ fn iseq_any_throw(iseq: IseqPtr, pred: impl Fn(u32, u32) -> bool) -> bool {
 }
 
 /// Get YARV instruction argument
-fn get_arg(pc: *const VALUE, arg_idx: isize) -> VALUE {
-    unsafe { *(pc.offset(arg_idx + 1)) }
+fn get_arg(pc: *const rb_code_t, arg_idx: isize) -> VALUE {
+    unsafe { rb_jit_get_arg(pc, arg_idx.try_into().unwrap()) }
 }
 
 /// Compute YARV instruction index at relative offset
@@ -10015,7 +10032,7 @@ fn compute_bytecode_info(iseq: *const rb_iseq_t, opt_table: &[u32]) -> BytecodeI
         let opcode: u32 = unsafe { rb_zjit_insn_to_bare_insn(rb_iseq_opcode_at_pc(iseq, pc)) }
             .try_into()
             .unwrap();
-        insn_idx += insn_len(opcode as usize);
+        insn_idx += unsafe { rb_jit_insn_len_at(pc) };
         match opcode {
             YARVINSN_branchunless | YARVINSN_jump | YARVINSN_branchif | YARVINSN_branchnil
             | YARVINSN_branchunless_without_ints | YARVINSN_jump_without_ints | YARVINSN_branchif_without_ints | YARVINSN_branchnil_without_ints => {
@@ -10226,7 +10243,7 @@ fn polymorphic_arm_summary(buckets: &[ProfiledType]) -> TypeDistributionSummary 
     }
 }
 
-fn invalidates_locals(opcode: u32, operands: *const VALUE) -> bool {
+fn invalidates_locals(opcode: u32, pc: *const rb_code_t) -> bool {
     match opcode {
         // Control-flow is non-leaf in the interpreter because it can execute arbitrary code on
         // interrupt. But in the JIT, we side-exit if there is a pending interrupt.
@@ -10240,7 +10257,7 @@ fn invalidates_locals(opcode: u32, operands: *const VALUE) -> bool {
         | YARVINSN_branchnil_without_ints
         | YARVINSN_leave => false,
         // TODO(max): Read the invokebuiltin target from operands and determine if it's leaf
-        _ => unsafe { !rb_zjit_insn_leaf(opcode as i32, operands) }
+        _ => unsafe { !rb_zjit_insn_leaf(opcode as i32, pc) }
     }
 }
 
@@ -10506,7 +10523,7 @@ fn add_iseq_to_hir(
                 fun.push_insn(block, Insn::IncrCounter(Counter::zjit_insn_count));
             }
             // Move to the next instruction to compile
-            insn_idx += insn_len(opcode as usize);
+            insn_idx += unsafe { rb_jit_insn_len_at(pc) };
 
             match opcode {
                 YARVINSN_nop => {},
@@ -12197,7 +12214,7 @@ fn add_iseq_to_hir(
             // Patch point right after the call rather than lazily at the next local access:
             // a lazy flag needs dataflow to be correct at merge points and can emit duplicates.
             if !ep_escaped && !state.locals.is_empty() && insn_idx < iseq_size
-                && invalidates_locals(opcode, unsafe { pc.offset(1) }) {
+                && invalidates_locals(opcode, pc) {
                 fun.gen_post_send_no_ep_escape_patch_point(block, &state, insn_idx);
             }
 

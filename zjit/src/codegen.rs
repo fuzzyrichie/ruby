@@ -40,8 +40,8 @@ pub fn max_iseq_versions() -> usize {
 }
 
 /// Sentinel program counter stored in C frames when runtime checks are enabled.
-const PC_POISON: Option<*const VALUE> = if cfg!(feature = "runtime_checks") {
-    Some(usize::MAX as *const VALUE)
+const PC_POISON: Option<*const rb_code_t> = if cfg!(feature = "runtime_checks") {
+    Some(usize::MAX as *const rb_code_t)
 } else {
     None
 };
@@ -2953,7 +2953,7 @@ fn gen_object_alloc_class(jit: &mut JITState, asm: &mut Assembler, function: &Fu
 /// Map an entry point to the bytecode PC used by its initial JITFrame.
 /// JIT call entries use `opt_table[jit_entry_idx]`; the interpreter entry uses
 /// `opt_table.last()` for the fall-through path where all optionals are filled.
-fn entry_pc(iseq: IseqPtr, jit_entry_idx: Option<usize>) -> *const VALUE {
+fn entry_pc(iseq: IseqPtr, jit_entry_idx: Option<usize>) -> *const rb_code_t {
     let opt_table = unsafe { iseq.opt_table_slice() };
     let entry_idx = jit_entry_idx.unwrap_or_else(|| opt_table.len() - 1);
     let entry_insn_idx = opt_table.get(entry_idx)
@@ -3581,7 +3581,7 @@ fn scan_may_write_block_code(iseq: IseqPtr) -> bool {
             _ => {}
         }
 
-        insn_idx = insn_idx.saturating_add(unsafe { rb_insn_len(VALUE(opcode as usize)) }.try_into().unwrap());
+        insn_idx = insn_idx.saturating_add(unsafe { rb_jit_insn_len_at(pc) });
     }
 
     false
@@ -3596,7 +3596,7 @@ pub(crate) fn block_iseq_may_throw(iseq: IseqPtr) -> bool {
 }
 
 /// True if `f(pc, opcode)` is true for any instruction in the ISEQ
-pub(crate) fn iseq_any_insn(iseq: IseqPtr, f: impl Fn(*const VALUE, u32) -> bool) -> bool {
+pub(crate) fn iseq_any_insn(iseq: IseqPtr, f: impl Fn(*const rb_code_t, u32) -> bool) -> bool {
     let encoded_size = unsafe { rb_iseq_encoded_size(iseq) };
     let mut insn_idx: u32 = 0;
 
@@ -3608,7 +3608,7 @@ pub(crate) fn iseq_any_insn(iseq: IseqPtr, f: impl Fn(*const VALUE, u32) -> bool
             return true;
         }
 
-        insn_idx = insn_idx.saturating_add(unsafe { rb_insn_len(VALUE(opcode as usize)) }.try_into().unwrap());
+        insn_idx = insn_idx.saturating_add(unsafe { rb_jit_insn_len_at(pc) });
     }
 
     false
@@ -3641,9 +3641,8 @@ fn cfp_jit_return_for_depth(asm: &mut Assembler, depth: InlineDepth) -> Opnd {
 fn gen_write_jit_frame(asm: &mut Assembler, state: &FrameState) -> *const zjit_jit_frame {
     // The JIT frame describes the frame in the middle of a VM instruction, and VM opcode handler
     // bumps PC first thing on entry. So we put an advanced PC in the JIT frame.
-    fn jit_frame_next_pc(state: &FrameState) -> *const VALUE {
-        let opcode: usize = state.get_opcode().try_into().unwrap();
-        unsafe { state.pc.add(insn_len(opcode).to_usize()) }
+    fn jit_frame_next_pc(state: &FrameState) -> *const rb_code_t {
+        unsafe { state.pc.add(state.insn_len().to_usize()) }
     }
 
     gen_incr_counter(asm, Counter::vm_write_jit_frame_count);
