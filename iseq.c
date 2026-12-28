@@ -1591,6 +1591,12 @@ insn_info_set_events(const struct insn_info_cursor *c, rb_iseq_events_t events)
     *c->record = (uint8_t)((code << 5) | (*c->record & 0x1f));
 }
 
+/* Whether each instruction records the node it was compiled from.  Without the
+ * ids, error_highlight and AbstractSyntaxTree.of cannot point at the code. */
+#ifndef ISEQ_NODE_IDS
+# define ISEQ_NODE_IDS 0
+#endif
+
 /* Pack the varint node id deltas into nibbles.  Returns the number of bytes,
  * writing them when given, and counts the ids. */
 static size_t
@@ -1646,6 +1652,7 @@ int
 rb_iseq_node_id_next(struct iseq_node_id_reader *r)
 {
 #define NEXT() ((r->ptr[r->nibble / 2] >> ((r->nibble & 1) * 4)) & 15)
+    if (!r->remaining) return -1;
     uint32_t zz = NEXT();
     r->nibble++;
     if (zz == 15) {
@@ -1668,7 +1675,6 @@ rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_in
                         const unsigned int *positions, unsigned int size,
                         const uint8_t *node_ids, unsigned int node_ids_size)
 {
-    RUBY_ASSERT(node_ids_size > 0);
     const int first_lineno = body->location.first_lineno;
     struct iseq_insn_info_view old;
     rb_iseq_insn_info_view(body, &old);
@@ -1685,8 +1691,10 @@ rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_in
     unsigned int node_count = 0;
     if (size) {
         stream_size = insn_info_encode(scratch + checkpoints_size, scratch, entries, positions, size, first_lineno);
-        node_ids_bytes = insn_info_pack_node_ids(scratch + checkpoints_size + stream_size,
-                                                 node_ids, node_ids_size, &node_count);
+        if (ISEQ_NODE_IDS) {
+            node_ids_bytes = insn_info_pack_node_ids(scratch + checkpoints_size + stream_size,
+                                                     node_ids, node_ids_size, &node_count);
+        }
     }
 
     uint8_t head[INSN_INFO_HEADER_MAX];
@@ -3330,6 +3338,8 @@ rb_iseq_node_id(const rb_iseq_t *iseq, size_t pos)
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     struct iseq_node_id_reader reader = rb_iseq_node_id_reader(body);
     size_t code_pos = 0;
+
+    if (!reader.remaining) return -1;
 
     while (reader.remaining && code_pos < iseq_body_iseq_size(body)) {
         size_t len = rb_iseq_insn_bytesize(body->iseq_encoded + code_pos);

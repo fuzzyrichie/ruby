@@ -13594,7 +13594,7 @@ ibf_load_insns_info(const struct ibf_load *load, struct rb_iseq_constant_body *b
 {
     ibf_offset_t reading_pos = body_offset;
     const unsigned int node_ids_size = (unsigned int)ibf_load_small_value(load, &reading_pos);
-    if (node_ids_size == 0 || node_ids_size > load->current_buffer->size - reading_pos) {
+    if (node_ids_size > load->current_buffer->size - reading_pos) {
         rb_raise(rb_eRuntimeError, "invalid byte sequence");
     }
     const uint8_t *node_ids = (const uint8_t *)load->current_buffer->buff + reading_pos;
