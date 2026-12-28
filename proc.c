@@ -4686,7 +4686,7 @@ proc_binding(VALUE self)
 
     if (iseq) {
         rb_iseq_check(iseq);
-        RB_OBJ_WRITE(bindval, &bind->pathobj, ISEQ_BODY(iseq)->location.pathobj);
+        RB_OBJ_WRITE(bindval, &bind->pathobj, ISEQ_PATHOBJ(ISEQ_BODY(iseq)));
         bind->no_realpath = ISEQ_BODY(iseq)->no_realpath;
         bind->first_lineno = ISEQ_BODY(iseq)->location.first_lineno;
     }

@@ -606,10 +606,10 @@ location_source_range_m(VALUE self)
     if (node_id == -1) {
         rb_raise(rb_eRuntimeError, "cannot get source range for location without a node ID");
     }
-    if (!ISEQ_BODY(iseq)->source_hash) {
+    if (!ISEQ_SOURCE_HASH(ISEQ_BODY(iseq))) {
         rb_raise(rb_eRuntimeError, "cannot get source range because the source hash is unavailable");
     }
-    uint64_t source_hash = ISEQ_BODY(iseq)->source_hash;
+    uint64_t source_hash = ISEQ_SOURCE_HASH(ISEQ_BODY(iseq));
 
     VALUE path = rb_iseq_path(iseq);
     VALUE absolute_path = rb_iseq_realpath(iseq);

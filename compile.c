@@ -672,7 +672,7 @@ decl_branch_base(rb_iseq_t *iseq, int node_id, const rb_code_location_t *loc, co
      *   branches = structure[key][5]
      * end
      */
-    uint64_t source_hash = ISEQ_BODY(iseq)->source_hash;
+    uint64_t source_hash = ISEQ_SOURCE_HASH(ISEQ_BODY(iseq));
     VALUE key = rb_ary_new_from_args(4,
         ULONG2NUM((unsigned long)(source_hash >> 32)),
         ULONG2NUM((unsigned long)(source_hash & 0xffffffff)),
@@ -1547,16 +1547,16 @@ new_child_iseq(rb_iseq_t *iseq, const NODE *const node,
 
     // The child AST wrapper does not carry the source hash, so copy it from
     // the enclosing iseq before compiling, for grandchildren to inherit it.
-    if (ISEQ_BODY(iseq)->source_hash) {
+    if (ISEQ_SOURCE_HASH(ISEQ_BODY(iseq))) {
         rb_ast_t *child_ast = rb_ruby_ast_data_get(ast_value);
-        child_ast->body.source_hash = ISEQ_BODY(iseq)->source_hash;
+        child_ast->body.source_hash = ISEQ_SOURCE_HASH(ISEQ_BODY(iseq));
         child_ast->body.has_source_hash = 1;
     }
 
     debugs("[new_child_iseq]> ---------------------------------------\n");
     int isolated_depth = ISEQ_COMPILE_DATA(iseq)->isolated_depth;
     ret_iseq = rb_iseq_new_with_opt(ast_value, name,
-                                    ISEQ_BODY(iseq)->location.pathobj, rb_iseq_realpath(iseq),
+                                    ISEQ_PATHOBJ(ISEQ_BODY(iseq)), rb_iseq_realpath(iseq),
                                     line_no, parent,
                                     isolated_depth ? isolated_depth + 1 : 0,
                                     type, ISEQ_COMPILE_DATA(iseq)->option,
@@ -1573,7 +1573,7 @@ new_child_iseq_with_callback(rb_iseq_t *iseq, const struct rb_iseq_new_with_call
 
     debugs("[new_child_iseq_with_callback]> ---------------------------------------\n");
     ret_iseq = rb_iseq_new_with_callback(ifunc, name,
-                                 ISEQ_BODY(iseq)->location.pathobj, rb_iseq_realpath(iseq),
+                                 ISEQ_PATHOBJ(ISEQ_BODY(iseq)), rb_iseq_realpath(iseq),
                                  line_no, parent, type, ISEQ_COMPILE_DATA(iseq)->option);
     debugs("[new_child_iseq_with_callback]< ---------------------------------------\n");
     return ret_iseq;
@@ -12798,7 +12798,7 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
 
     VALUE source_hash = rb_hash_aref(misc, ID2SYM(rb_intern("source_hash")));
     if (!NIL_P(source_hash)) {
-        ISEQ_BODY(iseq)->source_hash = NUM2ULL(source_hash);
+        rb_iseq_source_hash_set(iseq, NUM2ULL(source_hash), NULL);
     }
 
     VALUE node_ids = Qfalse;
@@ -12982,6 +12982,7 @@ struct ibf_load {
     VALUE realpath_override;
     VALUE pathobj;
     VALUE pathobj_index;
+    struct rb_iseq_unit *unit;
     VALUE dummy_frame_iseq;
     struct ibf_load_buffer *current_buffer;
     bool root_has_parent; /* the root's parent is not in the dump */
@@ -14068,7 +14069,7 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
 
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
 
-    const VALUE location_pathobj_index = ibf_dump_object(dump, body->location.pathobj); /* TODO: freeze */
+    const VALUE location_pathobj_index = ibf_dump_object(dump, ISEQ_PATHOBJ(body)); /* TODO: freeze */
     const VALUE location_label_index = ibf_dump_location_label(dump, body);
 #if IBF_ISEQ_ENABLE_LOCAL_BUFFER
     ibf_offset_t iseq_start = ibf_dump_pos(dump);
@@ -14329,7 +14330,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
         }
         rb_iseq_pathobj_set(iseq, path, realpath);
 
-        VALUE pathobj = ISEQ_BODY(iseq)->location.pathobj;
+        VALUE pathobj = ISEQ_PATHOBJ(ISEQ_BODY(iseq));
         if (RB_TYPE_P(pathobj, T_ARRAY)) {
             RB_OBJ_WRITE(load->loader_obj, &load->pathobj, pathobj);
             load->pathobj_index = location_pathobj_index;
@@ -14380,7 +14381,9 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     }
 
     load_body->location.first_lineno = location_first_lineno;
-    load_body->source_hash = ((uint64_t)load->header->source_hash_hi << 32) | load->header->source_hash_lo;
+    rb_iseq_source_hash_set(iseq, ((uint64_t)load->header->source_hash_hi << 32) | load->header->source_hash_lo,
+                            load->unit);
+    load->unit = load_body->location.unit; /* kept alive by iseq_list */
     const rb_code_location_t code_location = {
         .beg_pos = { location_code_location_beg_pos_lineno, location_code_location_beg_pos_column },
         .end_pos = { location_code_location_end_pos_lineno, location_code_location_end_pos_column },
@@ -15357,8 +15360,8 @@ iseq_ibf_dump_0(struct ibf_dump *dump, const rb_iseq_t *iseq, VALUE opt)
     header.minor_version = IBF_MINOR_VERSION;
     header.endian = IBF_ENDIAN_MARK;
     header.wordsize = (uint8_t)SIZEOF_VALUE;
-    header.source_hash_hi = (uint32_t)(ISEQ_BODY(iseq)->source_hash >> 32);
-    header.source_hash_lo = (uint32_t)ISEQ_BODY(iseq)->source_hash;
+    header.source_hash_hi = (uint32_t)(ISEQ_SOURCE_HASH(ISEQ_BODY(iseq)) >> 32);
+    header.source_hash_lo = (uint32_t)ISEQ_SOURCE_HASH(ISEQ_BODY(iseq));
     ibf_dump_iseq_list(dump, &header);
     ibf_dump_object_list(dump, &header.global_object_list_offset, &header.global_object_list_size);
     header.size = ibf_dump_pos(dump);
@@ -15710,7 +15713,7 @@ rb_iseq_dup_with_independent_caches(const rb_iseq_t *src_root)
         if (cb->has_parent && !ISEQ_PARENT_LINK(cb)->local_iseq) {
             RB_OBJ_WRITE(copy, &ISEQ_PARENT_LINK(cb)->local_iseq, ISEQ_LOCAL(src_root));
         }
-        RB_OBJ_WRITE(copy, &cb->location.pathobj, sb->location.pathobj);
+        rb_iseq_unit_share(copy, sb->location.unit);
         cb->no_realpath = sb->no_realpath;
         VALUE sl = ISEQ_SCRIPT_LINES(src_root);
         VALUE cov = ISEQ_COVERAGE(src_root);

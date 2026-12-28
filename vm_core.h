@@ -309,8 +309,18 @@ struct rb_execution_context_struct;
 #define GetCoreDataFromValue(obj, type, data_type, ptr) TypedData_Get_Struct(obj, type, data_type, ptr)
 #endif
 
-typedef struct rb_iseq_location_struct {
+/* What every iseq compiled from one source has in common.  Shared by
+ * reference count. */
+struct rb_iseq_unit {
     VALUE pathobj;      /* String (path) or Array [path, realpath]. Frozen. See pathobj_realpath(). */
+    // Hash of the source, or 0 if it is unavailable. A computed hash of 0 is
+    // remapped to another value, so 0 never denotes a real hash.
+    uint64_t source_hash;
+    rb_atomic_t refcount;
+};
+
+typedef struct rb_iseq_location_struct {
+    struct rb_iseq_unit *unit; /* see ISEQ_PATHOBJ() and ISEQ_SOURCE_HASH() */
     VALUE label;        /* String */
     int first_lineno;
     /* See iseq_lvar_states(), here to fill what would be padding.  The node id
@@ -567,11 +577,6 @@ struct rb_iseq_constant_body {
     unsigned int ivc_size_packed : ISEQ_IVC_SIZE_BITS;
     unsigned int icvarc_size_packed : ISEQ_ICVARC_SIZE_BITS;
     unsigned int ci_size_packed : ISEQ_CI_SIZE_BITS;
-
-    // Hash of the source this iseq was compiled from, or 0 if it is
-    // unavailable. A computed hash of 0 is remapped to another value, so
-    // 0 never denotes a real hash.
-    uint64_t source_hash;
 };
 
 #if defined(__linux__) || defined(__APPLE__)
@@ -579,14 +584,23 @@ struct rb_iseq_constant_body {
 // Ruby is very commonly used with jemalloc, whose next size class is 192B,
 // so going just 1B over 160 would increase memory usage by 32B per iseq.
 STATIC_ASSERT(sizeof_iseq_constant_body, sizeof(struct rb_iseq_constant_body) <= 160);
-// The flag bits and the ISEQ_*_BITS sizes must fit in the one word between variable and source_hash.
-// On 32-bit platforms where uint64_t is 8-byte aligned, padding may follow that word,
-// so the check there can't tell the word from a spill into the padding.
+// The flag bits and the ISEQ_*_BITS sizes must fit in the one word after variable.
 STATIC_ASSERT(iseq_body_flags_and_sizes,
-              offsetof(struct rb_iseq_constant_body, source_hash) ==
-              roomof(offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t),
-                     RUBY_ALIGNOF(uint64_t)) * RUBY_ALIGNOF(uint64_t));
+              sizeof(struct rb_iseq_constant_body) ==
+              offsetof(struct rb_iseq_constant_body, variable) + sizeof(void *) + sizeof(uint64_t));
 #endif
+
+static inline VALUE
+ISEQ_PATHOBJ(const struct rb_iseq_constant_body *body)
+{
+    return body->location.unit ? body->location.unit->pathobj : 0;
+}
+
+static inline uint64_t
+ISEQ_SOURCE_HASH(const struct rb_iseq_constant_body *body)
+{
+    return body->location.unit ? body->location.unit->source_hash : 0;
+}
 
 struct rb_iseq_parent_link {
     const struct rb_iseq_struct *parent_iseq;
@@ -2494,6 +2508,8 @@ RUBY_SYMBOL_EXPORT_END
 
 VALUE rb_iseq_pathobj_new(VALUE path, VALUE realpath, bool *no_realpath);
 void rb_iseq_pathobj_set(const rb_iseq_t *iseq, VALUE path, VALUE realpath);
+void rb_iseq_source_hash_set(const rb_iseq_t *iseq, uint64_t source_hash, struct rb_iseq_unit *like);
+void rb_iseq_unit_share(const rb_iseq_t *iseq, struct rb_iseq_unit *unit);
 
 int rb_ec_frame_method_id_and_class(const rb_execution_context_t *ec, ID *idp, ID *called_idp, VALUE *klassp);
 void rb_ec_setup_exception(const rb_execution_context_t *ec, VALUE mesg, VALUE cause);

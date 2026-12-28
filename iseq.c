@@ -264,6 +264,12 @@ iseq_param_free(struct rb_iseq_constant_body *body)
     iseq_part_free(body, iseq_param_ext(body));
 }
 
+static void
+iseq_unit_release(struct rb_iseq_unit *unit)
+{
+    if (unit && RUBY_ATOMIC_FETCH_SUB(unit->refcount, 1) == 1) ruby_mimfree(unit);
+}
+
 void
 rb_iseq_free(const rb_iseq_t *iseq)
 {
@@ -298,6 +304,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
         iseq_local_table_free(body);
         iseq_param_free(body);
         compile_data_free(ISEQ_COMPILE_DATA(iseq));
+        iseq_unit_release(body->location.unit);
         rb_iseq_heap_free(body);
     }
 
@@ -601,7 +608,7 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
             if (v->mandatory_only_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &v->mandatory_only_iseq);
         }
         rb_gc_mark_and_move_ctx(ctx, &body->location.label);
-        rb_gc_mark_and_move_ctx(ctx, &body->location.pathobj);
+        if (body->location.unit) rb_gc_mark_and_move_ctx(ctx, &body->location.unit->pathobj);
         if (body->has_parent) {
             struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
             rb_iseq_t **parent = (rb_iseq_t **)&link->parent_iseq;
@@ -776,6 +783,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
     if (ISEQ_EXECUTABLE_P(iseq) && body) {
         size += rb_iseq_heap_memsize(body);
         size += rb_iseq_heap_memsize(body->variable);
+        if (body->location.unit) size += sizeof(struct rb_iseq_unit) / body->location.unit->refcount;
         if (body->iseq_encoded) size += iseq_part_memsize(body, rb_iseq_code_block(body));
         size += iseq_part_memsize(body, rb_iseq_insns_info(body));
         size += iseq_part_memsize(body, iseq_local_table_base(body));
@@ -1075,12 +1083,53 @@ rb_iseq_pathobj_new(VALUE path, VALUE realpath, bool *no_realpath)
     return pathobj;
 }
 
+/* Takes over a reference to the unit. */
+static void
+iseq_unit_attach(const rb_iseq_t *iseq, struct rb_iseq_unit *unit)
+{
+    iseq_unit_release(ISEQ_BODY(iseq)->location.unit);
+    ISEQ_BODY(iseq)->location.unit = unit;
+    RB_OBJ_WRITTEN(iseq, Qundef, unit->pathobj);
+}
+
+void
+rb_iseq_unit_share(const rb_iseq_t *iseq, struct rb_iseq_unit *unit)
+{
+    RUBY_ATOMIC_INC(unit->refcount);
+    iseq_unit_attach(iseq, unit);
+}
+
+/* Give the iseq a unit with these contents, sharing `like` if it has them. */
+static void
+iseq_unit_set(const rb_iseq_t *iseq, VALUE pathobj, uint64_t source_hash, struct rb_iseq_unit *like)
+{
+    if (like && like->source_hash == source_hash &&
+        (like->pathobj == pathobj ||
+         (RB_TYPE_P(pathobj, T_ARRAY) && RB_TYPE_P(like->pathobj, T_ARRAY) &&
+          RARRAY_AREF(pathobj, 0) == RARRAY_AREF(like->pathobj, 0) &&
+          RARRAY_AREF(pathobj, 1) == RARRAY_AREF(like->pathobj, 1)))) {
+        rb_iseq_unit_share(iseq, like);
+        return;
+    }
+
+    struct rb_iseq_unit *unit = ruby_mimmalloc(sizeof(struct rb_iseq_unit));
+    if (!unit) rb_memerror();
+    *unit = (struct rb_iseq_unit){ .pathobj = pathobj, .source_hash = source_hash, .refcount = 1 };
+    iseq_unit_attach(iseq, unit);
+}
+
+void
+rb_iseq_source_hash_set(const rb_iseq_t *iseq, uint64_t source_hash, struct rb_iseq_unit *like)
+{
+    iseq_unit_set(iseq, ISEQ_PATHOBJ(ISEQ_BODY(iseq)), source_hash, like);
+}
+
 void
 rb_iseq_pathobj_set(const rb_iseq_t *iseq, VALUE path, VALUE realpath)
 {
     bool no_realpath;
     VALUE pathobj = rb_iseq_pathobj_new(path, realpath, &no_realpath);
-    RB_OBJ_WRITE(iseq, &ISEQ_BODY(iseq)->location.pathobj, pathobj);
+    iseq_unit_set(iseq, pathobj, ISEQ_SOURCE_HASH(ISEQ_BODY(iseq)), NULL);
     ISEQ_BODY(iseq)->no_realpath = no_realpath;
 }
 
@@ -1096,7 +1145,7 @@ rb_iseq_alloc_with_dummy_path(VALUE fname)
         RB_OBJ_SET_FROZEN_SHAREABLE(fname);
     }
 
-    RB_OBJ_WRITE(dummy_iseq, &ISEQ_BODY(dummy_iseq)->location.pathobj, fname);
+    iseq_unit_set(dummy_iseq, fname, 0, NULL);
     RB_OBJ_WRITE(dummy_iseq, &ISEQ_BODY(dummy_iseq)->location.label, fname);
 
     return dummy_iseq;
@@ -1760,7 +1809,7 @@ finish_iseq_build(rb_iseq_t *iseq)
     compile_data_free(data);
 
     if (RTEST(err)) {
-        VALUE path = pathobj_path(body->location.pathobj);
+        VALUE path = pathobj_path(ISEQ_PATHOBJ(body));
         if (err == Qtrue) err = rb_exc_new_cstr(rb_eSyntaxError, "compile error");
         rb_funcallv(err, rb_intern("set_backtrace"), 1, &path);
         rb_exc_raise(err);
@@ -2052,8 +2101,8 @@ rb_iseq_new_with_opt(VALUE ast_value, VALUE name, VALUE path, VALUE realpath,
                        parent, isolated_depth, type, script_lines, option);
 
     if (body && body->has_source_hash) {
-        ISEQ_BODY(iseq)->source_hash = body->source_hash;
-        RUBY_ASSERT(ISEQ_BODY(iseq)->source_hash != 0);
+        RUBY_ASSERT(body->source_hash != 0);
+        rb_iseq_source_hash_set(iseq, body->source_hash, parent ? ISEQ_BODY(parent)->location.unit : NULL);
     }
 
     rb_iseq_compile_node(iseq, node);
@@ -2076,8 +2125,6 @@ pm_iseq_build(pm_scope_node_t *node, VALUE name, VALUE path, VALUE realpath,
     rb_iseq_t *iseq = iseq_alloc(parent);
     ISEQ_BODY(iseq)->prism = true;
 
-    ISEQ_BODY(iseq)->source_hash = node->source_hash;
-    RUBY_ASSERT(ISEQ_BODY(iseq)->source_hash != 0);
 
     rb_compile_option_t next_option;
     if (!option) option = &COMPILE_OPTION_DEFAULT;
@@ -2100,6 +2147,8 @@ pm_iseq_build(pm_scope_node_t *node, VALUE name, VALUE path, VALUE realpath,
 
     prepare_iseq_build(iseq, name, path, realpath, first_lineno, &code_location, node->ast_node->node_id,
                        parent, isolated_depth, type, node->script_lines == NULL ? Qnil : *node->script_lines, option);
+    RUBY_ASSERT(node->source_hash != 0);
+    rb_iseq_source_hash_set(iseq, node->source_hash, parent ? ISEQ_BODY(parent)->location.unit : NULL);
 
     pm_iseq_compile_node(iseq, node);
     finish_iseq_build(iseq);
@@ -2168,7 +2217,7 @@ rb_iseq_new_with_callback(
 
     if (!option) option = &COMPILE_OPTION_DEFAULT;
     prepare_iseq_build(iseq, name, path, realpath, first_lineno, NULL, -1, parent, 0, type, Qnil, option);
-    if (parent) ISEQ_BODY(iseq)->source_hash = ISEQ_BODY(parent)->source_hash;
+    if (parent) rb_iseq_source_hash_set(iseq, ISEQ_SOURCE_HASH(ISEQ_BODY(parent)), ISEQ_BODY(parent)->location.unit);
 
     rb_iseq_compile_callback(iseq, ifunc);
     finish_iseq_build(iseq);
@@ -2454,13 +2503,13 @@ pm_iseq_compile_with_option(VALUE src, VALUE file, VALUE realpath, VALUE line, V
 VALUE
 rb_iseq_path(const rb_iseq_t *iseq)
 {
-    return pathobj_path(ISEQ_BODY(iseq)->location.pathobj);
+    return pathobj_path(ISEQ_PATHOBJ(ISEQ_BODY(iseq)));
 }
 
 VALUE
 rb_iseq_realpath(const rb_iseq_t *iseq)
 {
-    return pathobj_realpath(ISEQ_BODY(iseq)->location.pathobj, ISEQ_BODY(iseq)->no_realpath);
+    return pathobj_realpath(ISEQ_PATHOBJ(ISEQ_BODY(iseq)), ISEQ_BODY(iseq)->no_realpath);
 }
 
 VALUE
@@ -4653,7 +4702,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
     rb_hash_aset(misc, ID2SYM(rb_intern("local_size")), INT2FIX(iseq_body->local_table_size));
     rb_hash_aset(misc, ID2SYM(rb_intern("stack_max")), INT2FIX(iseq_body->stack_max));
     rb_hash_aset(misc, ID2SYM(rb_intern("node_id")), INT2FIX(rb_iseq_body_node_id(iseq_body)));
-    rb_hash_aset(misc, ID2SYM(rb_intern("source_hash")), iseq_body->source_hash ? ULL2NUM(iseq_body->source_hash) : Qnil);
+    rb_hash_aset(misc, ID2SYM(rb_intern("source_hash")), ISEQ_SOURCE_HASH(iseq_body) ? ULL2NUM(ISEQ_SOURCE_HASH(iseq_body)) : Qnil);
     rb_hash_aset(misc, ID2SYM(rb_intern("code_location")),
             rb_ary_new_from_args(4,
                 INT2NUM(rb_iseq_body_code_location(iseq_body).beg_pos.lineno),
@@ -5271,8 +5320,8 @@ static VALUE
 iseqw_source_hash(VALUE self)
 {
     const rb_iseq_t *iseq = iseqw_check(self);
-    if (!ISEQ_BODY(iseq)->source_hash) return Qnil;
-    return ULL2NUM(ISEQ_BODY(iseq)->source_hash);
+    if (!ISEQ_SOURCE_HASH(ISEQ_BODY(iseq))) return Qnil;
+    return ULL2NUM(ISEQ_SOURCE_HASH(ISEQ_BODY(iseq)));
 }
 
 /* Returns the node id of the AST node this iseq corresponds to. */
