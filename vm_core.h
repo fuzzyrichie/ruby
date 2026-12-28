@@ -314,7 +314,7 @@ typedef struct rb_iseq_location_struct {
     VALUE label;        /* String */
     int first_lineno;
     /* See iseq_lvar_states(), here to fill what would be padding.  The node id
-     * and code location are at the start of body->insns_info. */
+     * and code location are at the start of the line info. */
     uint8_t lvar_bits[4];
 } rb_iseq_location_t;
 
@@ -543,7 +543,6 @@ struct rb_iseq_constant_body {
 
     rb_iseq_location_t location;
 
-    uint8_t *insns_info; /* location, lines, events and node ids, see iseq.c */
 
 
     struct rb_iseq_variable *variable;
@@ -551,6 +550,7 @@ struct rb_iseq_constant_body {
     BITFIELD(enum rb_iseq_type, type, 5);
     bool prism : 1; // ISEQ was generated from prism compiler
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
+    bool info_inline : 1; // the line info follows the code, see rb_iseq_insns_info()
 
     unsigned char builtin_attrs; // Union of rb_builtin_attr
 
@@ -853,6 +853,33 @@ iseq_opt_table_size(const struct rb_iseq_constant_body *body)
 {
     int opt_num = iseq_param_opt_num(body);
     return opt_num > 0 ? opt_num + 1 : 0;
+}
+
+/* Where an iseq which has not been compacted yet keeps the pointer to its line
+ * info: after the body. */
+static inline uint8_t **
+rb_iseq_insns_info_slot(const struct rb_iseq_constant_body *body)
+{
+    return (uint8_t **)((char *)body + rb_iseq_constant_body_size(body->has_parent));
+}
+
+/* The line info, see iseq.c.  Once compacted it follows the code, and the body
+ * has no pointer to it.  NULL if there is none. */
+static inline uint8_t *
+rb_iseq_insns_info(const struct rb_iseq_constant_body *body)
+{
+    if (body->info_inline) {
+        uintptr_t end = (uintptr_t)body->iseq_encoded + iseq_body_iseq_size(body);
+        return (uint8_t *)((end + 7) & ~(uintptr_t)7);
+    }
+    return *rb_iseq_insns_info_slot(body);
+}
+
+static inline void
+rb_iseq_insns_info_set(struct rb_iseq_constant_body *body, uint8_t *info)
+{
+    VM_ASSERT(!body->info_inline);
+    *rb_iseq_insns_info_slot(body) = info;
 }
 
 /*

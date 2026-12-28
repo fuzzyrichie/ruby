@@ -291,7 +291,7 @@ rb_iseq_free(const rb_iseq_t *iseq)
             /* also the literals, call data and inline caches */
             iseq_part_free(body, rb_iseq_code_block(body));
         }
-        iseq_part_free(body, body->insns_info);
+        iseq_part_free(body, rb_iseq_insns_info(body));
         insn_info_stale();
         rb_iseq_heap_free(body->variable);
 
@@ -777,7 +777,7 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
         size += rb_iseq_heap_memsize(body);
         size += rb_iseq_heap_memsize(body->variable);
         if (body->iseq_encoded) size += iseq_part_memsize(body, rb_iseq_code_block(body));
-        size += iseq_part_memsize(body, body->insns_info);
+        size += iseq_part_memsize(body, rb_iseq_insns_info(body));
         size += iseq_part_memsize(body, iseq_local_table_base(body));
         size += iseq_part_memsize(body, rb_iseq_catch_table(body));
         if (iseq_param_ext_p(body)) size += iseq_part_memsize(body, iseq_param_ext(body));
@@ -958,7 +958,9 @@ rb_iseq_param_pack(struct rb_iseq_constant_body *body)
 struct rb_iseq_constant_body *
 rb_iseq_constant_body_alloc(bool has_parent)
 {
-    struct rb_iseq_constant_body *iseq_body = rb_iseq_heap_calloc(rb_iseq_constant_body_size(has_parent));
+    /* with room for the line info pointer until rb_iseq_compact() */
+    struct rb_iseq_constant_body *iseq_body =
+        rb_iseq_heap_calloc(rb_iseq_constant_body_size(has_parent) + sizeof(uint8_t *));
     iseq_body->has_parent = has_parent;
     iseq_body->param = (union rb_iseq_param_word){ .packed.tag = 1 };
     return iseq_body;
@@ -984,13 +986,24 @@ rb_iseq_compact(rb_iseq_t *iseq)
 
     from[PART_BODY] = old;
     from[PART_CODE] = old->iseq_encoded ? rb_iseq_code_block(old) : NULL;
-    from[PART_INSNS_INFO] = old->insns_info;
+    from[PART_INSNS_INFO] = rb_iseq_insns_info(old);
     from[PART_LOCAL_TABLE] = iseq_local_table_base(old);
     from[PART_PARAM] = iseq_param_ext_p(old) ? iseq_param_ext(old) : NULL;
     from[PART_CATCH_TABLE] = rb_iseq_catch_table(old);
 
+    /* With the line info right after the code, its position can be worked out,
+     * and the body can do without the pointer. */
+    const bool info_inline = from[PART_CODE] && from[PART_INSNS_INFO];
+
     for (int i = 0; i < PARTS; i++) {
         size[i] = rb_iseq_heap_usable_size(from[i]);
+        if (info_inline && i == PART_BODY) {
+            size[i] = rb_iseq_constant_body_size(old->has_parent);
+        }
+        else if (info_inline && i == PART_CODE) {
+            /* exactly, leaving out any slack the allocation had */
+            size[i] = (const char *)old->iseq_encoded + iseq_body_iseq_size(old) - (const char *)from[i];
+        }
         offset[i] = total;
         total += roomof(size[i], 8) * 8;
     }
@@ -1007,7 +1020,13 @@ rb_iseq_compact(rb_iseq_t *iseq)
     if (from[PART_CODE]) {
         body->iseq_encoded = old->iseq_encoded + ((char *)to[PART_CODE] - (const char *)from[PART_CODE]);
     }
-    body->insns_info = to[PART_INSNS_INFO];
+    if (info_inline) {
+        body->info_inline = true;
+        RUBY_ASSERT(rb_iseq_insns_info(body) == to[PART_INSNS_INFO]);
+    }
+    else if (from[PART_INSNS_INFO]) {
+        rb_iseq_insns_info_set(body, to[PART_INSNS_INFO]);
+    }
     if (from[PART_LOCAL_TABLE]) {
         body->local_table = (const ID *)((char *)to[PART_LOCAL_TABLE] + iseq_local_table_prefix(body->local_table_size));
     }
@@ -1310,7 +1329,7 @@ void
 rb_iseq_insn_info_view(const struct rb_iseq_constant_body *body, struct iseq_insn_info_view *view)
 {
     *view = (struct iseq_insn_info_view){0};
-    const uint8_t *p = body->insns_info;
+    const uint8_t *p = rb_iseq_insns_info(body);
     if (!p) return;
 
     view->node_id = insn_info_unzigzag((uint32_t)rb_code_uint(&p));
@@ -1372,9 +1391,9 @@ rb_iseq_location_store(struct rb_iseq_constant_body *body, int node_id, const rb
     uint8_t *info = rb_iseq_heap_alloc(len + 1);
     insn_info_write_location(info, first_lineno, node_id, code_location);
     info[len] = 0; /* no entries */
-    iseq_part_free(body, body->insns_info);
+    iseq_part_free(body, rb_iseq_insns_info(body));
     insn_info_stale();
-    body->insns_info = info;
+    rb_iseq_insns_info_set(body, info);
 }
 
 /* Returns the size of the stream, filling it and the checkpoints when given. */
@@ -1545,16 +1564,16 @@ insn_info_find_line(const struct rb_iseq_constant_body *body, size_t pos)
  */
 #define INSN_INFO_LINE_CACHE_SIZE 1024
 static struct {
-    const uint8_t *info;
+    const struct rb_iseq_constant_body *body;
     uint64_t key; /* epoch and pos */
     uint64_t line;
     uint64_t check;
 } insn_info_line_cache[INSN_INFO_LINE_CACHE_SIZE];
 
 static inline uint64_t
-insn_info_line_check(const uint8_t *info, uint64_t key, uint64_t line)
+insn_info_line_check(const struct rb_iseq_constant_body *body, uint64_t key, uint64_t line)
 {
-    uint64_t h = ((uint64_t)(uintptr_t)info ^ (key * UINT64_C(0x9e3779b97f4a7c15))) * UINT64_C(0xbf58476d1ce4e5b9);
+    uint64_t h = ((uint64_t)(uintptr_t)body ^ (key * UINT64_C(0x9e3779b97f4a7c15))) * UINT64_C(0xbf58476d1ce4e5b9);
     return (h ^ (h >> 32) ^ line) * UINT64_C(0x94d049bb133111eb);
 }
 
@@ -1684,9 +1703,9 @@ rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_in
     memcpy(info + head_size, scratch, body_size);
     if (tmpbuf) ALLOCV_END(tmpbuf);
 
-    iseq_part_free(body, body->insns_info);
+    iseq_part_free(body, rb_iseq_insns_info(body));
     insn_info_stale();
-    body->insns_info = info;
+    rb_iseq_insns_info_set(body, info);
 }
 
 void
@@ -3275,21 +3294,20 @@ int
 rb_iseq_line_no(const rb_iseq_t *iseq, size_t pos)
 {
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    const uint8_t *const info = body->insns_info;
     const uint64_t key = ((uint64_t)RUBY_ATOMIC_LOAD(insn_info_epoch) << 32) | (uint32_t)pos;
-    const size_t slot = (((uintptr_t)info >> 3) ^ (pos * 31)) % INSN_INFO_LINE_CACHE_SIZE;
+    const size_t slot = (((uintptr_t)body >> 3) ^ (pos * 31)) % INSN_INFO_LINE_CACHE_SIZE;
 
     const uint64_t cached_line = insn_info_line_cache[slot].line;
-    if (insn_info_line_cache[slot].info == info && insn_info_line_cache[slot].key == key &&
-        insn_info_line_cache[slot].check == insn_info_line_check(info, key, cached_line)) {
+    if (insn_info_line_cache[slot].body == body && insn_info_line_cache[slot].key == key &&
+        insn_info_line_cache[slot].check == insn_info_line_check(body, key, cached_line)) {
         return (int)cached_line;
     }
 
     const int line = insn_info_find_line(body, pos);
-    insn_info_line_cache[slot].info = info;
+    insn_info_line_cache[slot].body = body;
     insn_info_line_cache[slot].key = key;
     insn_info_line_cache[slot].line = (uint64_t)line;
-    insn_info_line_cache[slot].check = insn_info_line_check(info, key, (uint64_t)line);
+    insn_info_line_cache[slot].check = insn_info_line_check(body, key, (uint64_t)line);
     return line;
 }
 

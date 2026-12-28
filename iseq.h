@@ -377,7 +377,7 @@ struct iseq_insn_info_entry rb_iseq_insn_info_at(const rb_iseq_t *iseq, size_t p
 int rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos);
 int rb_vm_insn_decode(const VALUE opcode);
 
-/* body->insns_info, decoded. */
+/* rb_iseq_insns_info(), decoded. */
 struct iseq_insn_info_view {
     int node_id;
     rb_code_location_t code_location;
