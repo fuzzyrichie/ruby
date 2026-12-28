@@ -1683,7 +1683,7 @@ insn_info_set_events(const struct insn_info_cursor *c, rb_iseq_events_t events)
 /* Whether each instruction records the node it was compiled from.  Without the
  * ids, error_highlight and AbstractSyntaxTree.of cannot point at the code. */
 #ifndef ISEQ_NODE_IDS
-# define ISEQ_NODE_IDS 0
+# define ISEQ_NODE_IDS 1
 #endif
 
 /* Pack the varint node id deltas into nibbles.  Returns the number of bytes,
