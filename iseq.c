@@ -783,7 +783,6 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
     if (ISEQ_EXECUTABLE_P(iseq) && body) {
         size += rb_iseq_heap_memsize(body);
         size += rb_iseq_heap_memsize(body->variable);
-        if (body->location.unit) size += sizeof(struct rb_iseq_unit) / body->location.unit->refcount;
         if (body->iseq_encoded) size += iseq_part_memsize(body, rb_iseq_code_block(body));
         size += iseq_part_memsize(body, rb_iseq_insns_info(body));
         size += iseq_part_memsize(body, iseq_local_table_base(body));
@@ -1099,23 +1098,64 @@ rb_iseq_unit_share(const rb_iseq_t *iseq, struct rb_iseq_unit *unit)
     iseq_unit_attach(iseq, unit);
 }
 
-/* Give the iseq a unit with these contents, sharing `like` if it has them. */
-static void
-iseq_unit_set(const rb_iseq_t *iseq, VALUE pathobj, uint64_t source_hash, struct rb_iseq_unit *like)
+static struct rb_iseq_unit *
+iseq_unit_new(VALUE pathobj, uint64_t source_hash)
 {
-    if (like && like->source_hash == source_hash &&
-        (like->pathobj == pathobj ||
-         (RB_TYPE_P(pathobj, T_ARRAY) && RB_TYPE_P(like->pathobj, T_ARRAY) &&
-          RARRAY_AREF(pathobj, 0) == RARRAY_AREF(like->pathobj, 0) &&
-          RARRAY_AREF(pathobj, 1) == RARRAY_AREF(like->pathobj, 1)))) {
-        rb_iseq_unit_share(iseq, like);
-        return;
-    }
-
     struct rb_iseq_unit *unit = ruby_mimmalloc(sizeof(struct rb_iseq_unit));
     if (!unit) rb_memerror();
     *unit = (struct rb_iseq_unit){ .pathobj = pathobj, .source_hash = source_hash, .refcount = 1 };
-    iseq_unit_attach(iseq, unit);
+    return unit;
+}
+
+static bool
+iseq_unit_matches(const struct rb_iseq_unit *unit, VALUE pathobj, uint64_t source_hash)
+{
+    if (!unit || unit->source_hash != source_hash) return false;
+    if (unit->pathobj == pathobj) return true;
+    return RB_TYPE_P(pathobj, T_ARRAY) && RB_TYPE_P(unit->pathobj, T_ARRAY) &&
+        RARRAY_AREF(pathobj, 0) == RARRAY_AREF(unit->pathobj, 0) &&
+        RARRAY_AREF(pathobj, 1) == RARRAY_AREF(unit->pathobj, 1);
+}
+
+/* The record last handed out for a source with a hash.  A `def` is compiled
+ * without its parent, so this is how it finds the rest of its file.  Protected
+ * by the VM lock.  iseq_unit_last_pathobj keeps its path alive. */
+static struct rb_iseq_unit *iseq_unit_last;
+static VALUE iseq_unit_last_pathobj;
+
+static struct rb_iseq_unit *
+iseq_unit_intern(VALUE pathobj, uint64_t source_hash)
+{
+    struct rb_iseq_unit *unit;
+
+    RB_VM_LOCKING() {
+        if (iseq_unit_matches(iseq_unit_last, pathobj, source_hash)) {
+            unit = iseq_unit_last;
+        }
+        else {
+            unit = iseq_unit_new(pathobj, source_hash);
+            iseq_unit_release(iseq_unit_last);
+            iseq_unit_last = unit; /* takes the first reference */
+            iseq_unit_last_pathobj = pathobj;
+        }
+        RUBY_ATOMIC_INC(unit->refcount);
+    }
+    return unit;
+}
+
+/* Give the iseq a record with these contents, sharing `like` if it has them. */
+static void
+iseq_unit_set(const rb_iseq_t *iseq, VALUE pathobj, uint64_t source_hash, struct rb_iseq_unit *like)
+{
+    if (iseq_unit_matches(like, pathobj, source_hash)) {
+        rb_iseq_unit_share(iseq, like);
+    }
+    else if (source_hash) {
+        iseq_unit_attach(iseq, iseq_unit_intern(pathobj, source_hash));
+    }
+    else {
+        iseq_unit_attach(iseq, iseq_unit_new(pathobj, source_hash));
+    }
 }
 
 void
@@ -5359,6 +5399,8 @@ iseqw_node_id(VALUE self)
 void
 Init_ISeq(void)
 {
+    rb_gc_register_address(&iseq_unit_last_pathobj);
+
     /* declare ::RubyVM::InstructionSequence */
     rb_cISeq = rb_define_class_under(rb_cRubyVM, "InstructionSequence", rb_cObject);
     rb_undef_alloc_func(rb_cISeq);
