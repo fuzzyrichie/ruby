@@ -2666,6 +2666,47 @@ struct branch_coverage_site {
     long data;
 };
 
+/* Number the distinct callinfos of the call sites, in order of first use.  map
+ * gets the number for each site and cis needs room for one per site. */
+static unsigned int
+dedup_call_data(LINK_ANCHOR *const anchor, unsigned int *map, VALUE *cis)
+{
+    st_table *index = NULL; /* only once there are many */
+    unsigned int sites = 0, count = 0;
+
+    for (const LINK_ELEMENT *list = FIRST_ELEMENT(anchor); list; list = list->next) {
+        if (!IS_INSN(list)) continue;
+        const INSN *iobj = (const INSN *)list;
+        const char *types = insn_op_types(iobj->insn_id);
+        for (int j = 0; types[j]; j++) {
+            if (types[j] != TS_CALLDATA) continue;
+            const VALUE ci = OPERAND_AT(iobj, j);
+            unsigned int n = count;
+            if (index) {
+                st_data_t found;
+                if (st_lookup(index, (st_data_t)ci, &found)) n = (unsigned int)found;
+            }
+            else {
+                for (n = 0; n < count && cis[n] != ci; n++);
+            }
+            if (n == count) {
+                cis[count++] = ci;
+                if (index) {
+                    st_insert(index, (st_data_t)ci, n);
+                }
+                else if (count > 16) {
+                    index = st_init_numtable();
+                    for (unsigned int k = 0; k < count; k++) st_insert(index, (st_data_t)cis[k], k);
+                }
+            }
+            map[sites++] = n;
+        }
+    }
+
+    if (index) st_free_table(index);
+    return count;
+}
+
 /**
   ruby insn object list -> raw instruction sequence
  */
@@ -2784,8 +2825,16 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     uint8_t *node_ids = ALLOCV_N(uint8_t, node_ids_buf, (size_t)insn_num * 5);
     unsigned int node_ids_size = 0;
     int prev_node_id = 0;
+    /* Call sites with the same callinfo share their call data, and with it the
+     * call cache.  Callinfos are interned, so comparing pointers will do. */
+    const unsigned int cd_site_count = ISEQ_COMPILE_DATA(iseq)->ci_size;
+    VALUE cd_map_buf, cd_cis_buf;
+    unsigned int *cd_map = ALLOCV_N(unsigned int, cd_map_buf, cd_site_count + 1);
+    VALUE *cd_cis = ALLOCV_N(VALUE, cd_cis_buf, cd_site_count + 1);
+    const unsigned int cd_count = dedup_call_data(anchor, cd_map, cd_cis);
+    ISEQ_COMPILE_DATA(iseq)->ci_size = cd_count;
     rb_iseq_set_cache_sizes(iseq, ISEQ_COMPILE_DATA(iseq)->ic_size, ISEQ_COMPILE_DATA(iseq)->ivc_size,
-                            ISEQ_COMPILE_DATA(iseq)->icvarc_size, ISEQ_COMPILE_DATA(iseq)->ci_size);
+                            ISEQ_COMPILE_DATA(iseq)->icvarc_size, cd_count);
 
     VALUE builder_buf = 0;
     /* Most are small enough for the stack, which saves a malloc. */
@@ -2871,8 +2920,8 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                             break;
                         }
                       case TS_CALLDATA:
-                        RUBY_ASSERT(ci_index < iseq_body_ci_size(body));
-                        rb_iseq_builder_call_data(builder, ci_index++);
+                        RUBY_ASSERT(cd_map[ci_index] < iseq_body_ci_size(body));
+                        rb_iseq_builder_call_data(builder, cd_map[ci_index++]);
                         break;
                       case TS_ID: /* ID */
                         {
@@ -3002,7 +3051,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                 }
               case TS_CALLDATA:
                 {
-                    struct rb_call_data *cd = &ISEQ_CALL_DATA(body)[ci_index++];
+                    struct rb_call_data *cd = &ISEQ_CALL_DATA(body)[cd_map[ci_index++]];
                     cd->ci = (const struct rb_callinfo *)OPERAND_AT(iobj, j);
                     cd->cc = vm_cc_empty();
                     break;
@@ -3012,8 +3061,10 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
             }
         }
     }
-    ISEQ_COMPILE_DATA(iseq)->ci_index = ci_index;
+    ISEQ_COMPILE_DATA(iseq)->ci_index = cd_count;
     rb_iseq_builder_free(builder, &builder_buf);
+    ALLOCV_END(cd_map_buf);
+    ALLOCV_END(cd_cis_buf);
 
     body->stack_max = stack_max;
 
