@@ -2788,7 +2788,11 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                             ISEQ_COMPILE_DATA(iseq)->icvarc_size, ISEQ_COMPILE_DATA(iseq)->ci_size);
 
     VALUE builder_buf = 0;
-    struct rb_iseq_builder *builder = rb_iseq_builder_new(&builder_buf, insn_num, operand_num);
+    /* Most are small enough for the stack, which saves a malloc. */
+    const size_t builder_size = rb_iseq_builder_memsize(insn_num, operand_num);
+    struct rb_iseq_builder *builder = rb_iseq_builder_init(
+        builder_size <= 8192 ? alloca(builder_size) : rb_alloc_tmp_buffer(&builder_buf, (long)builder_size, true),
+        insn_num, operand_num);
     unsigned int ci_index = 0;
     unsigned int insn_index = 0;
     VALUE cdhash_buf = 0;

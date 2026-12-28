@@ -362,7 +362,9 @@ enum rb_iseq_literal_kind {
 struct rb_iseq_builder;
 
 /* max_insns and max_operands bound what will be added. */
-struct rb_iseq_builder *rb_iseq_builder_new(VALUE *tmpbuf, unsigned int max_insns, unsigned int max_operands);
+/* The builder lives in memory of the given size which the GC scans. */
+size_t rb_iseq_builder_memsize(unsigned int max_insns, unsigned int max_operands);
+struct rb_iseq_builder *rb_iseq_builder_init(void *memory, unsigned int max_insns, unsigned int max_operands);
 void rb_iseq_builder_insn(struct rb_iseq_builder *b, int insn);
 /* Operands of the last added instruction, in order. */
 void rb_iseq_builder_uint(struct rb_iseq_builder *b, uint64_t v);

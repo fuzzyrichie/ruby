@@ -217,17 +217,23 @@ struct rb_iseq_builder {
 
 #define LINEAR_POOL_MAX 16
 
-/* The builder and its arrays live in one temporary buffer, which the GC scans
+/* The builder and its arrays live in one temporary buffer, on the stack when
+ * small, which the GC scans
  * conservatively: that pins the literals until they are written out. */
-struct rb_iseq_builder *
-rb_iseq_builder_new(VALUE *tmpbuf, unsigned int max_insns, unsigned int max_operands)
+size_t
+rb_iseq_builder_memsize(unsigned int max_insns, unsigned int max_operands)
 {
-    size_t size = sizeof(struct rb_iseq_builder) +
+    return sizeof(struct rb_iseq_builder) +
         ((size_t)max_insns + 1) * sizeof(struct builder_insn) +
         (size_t)max_operands * sizeof(struct builder_operand) +
         (size_t)max_operands * 2 * (sizeof(VALUE) + sizeof(uintptr_t)) +
         64;
-    char *p = rb_alloc_tmp_buffer(tmpbuf, (long)size, true);
+}
+
+struct rb_iseq_builder *
+rb_iseq_builder_init(void *memory, unsigned int max_insns, unsigned int max_operands)
+{
+    char *p = memory;
 
     /* The arrays are written before they are read.  What the GC finds in the
      * rest of them can at worst pin an object. */
@@ -283,6 +289,7 @@ needed_width(uint64_t v, unsigned int base_width, enum operand_kind kind)
     return v < escape ? base_width : base_width + ISEQ_ESCAPE_WIDTH;
 }
 
+ALWAYS_INLINE(static void builder_operand(struct rb_iseq_builder *b, enum operand_kind kind, uint64_t v));
 static void
 builder_operand(struct rb_iseq_builder *b, enum operand_kind kind, uint64_t v)
 {
@@ -586,6 +593,11 @@ rb_iseq_builder_finish(struct rb_iseq_builder *b, const rb_iseq_t *iseq)
         int wide = 0;
         for (unsigned int j = insn->first_operand; j < insn[1].first_operand; j++) {
             const struct builder_operand *op = &b->operands[j];
+            /* the usual operand: a small number, encoded as it is */
+            if (LIKELY(op->kind == OPERAND_UINT && op->width == ISEQ_NUM_WIDTH && op->base_width == ISEQ_NUM_WIDTH)) {
+                *p++ = (rb_code_t)op->v;
+                continue;
+            }
             wide |= op->width != op->base_width;
             uint64_t v = operand_encoding(b, insn, insn[1].pos, op, (unsigned int)(p - code));
             p = write_operand(p, v, op->base_width, op->width);
