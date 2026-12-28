@@ -25,6 +25,7 @@
 
 #ifndef _WIN32
 # include <pthread.h>
+# include <sched.h>
 # include <sys/mman.h>
 # include <unistd.h>
 #endif
@@ -33,8 +34,8 @@
 #include "internal/bits.h"
 #include "internal/gc.h"
 #include "iseq_heap.h"
+#include "ruby/atomic.h"
 #include "ruby/ruby.h"
-#include "ruby/thread_native.h"
 
 #define UNIT 8u
 #define ARENA_SIZE ((size_t)256 * 1024)
@@ -82,18 +83,43 @@ static struct {
     struct rb_iseq_heap_stat stat;
 } heap;
 
+/* Held for a few dozen instructions at a time, so uncontended taking and
+ * releasing is what has to be cheap: an inline flag, not a mutex. */
+static rb_atomic_t heap_locked;
+
+static void
+heap_wait(void)
+{
+    do {
+        #ifndef _WIN32
+        sched_yield();
+#else
+        SwitchToThread();
+#endif
+    } while (RUBY_ATOMIC_EXCHANGE(heap_locked, 1));
+}
+
+static inline void
+heap_lock_raw(void)
+{
+    if (RB_UNLIKELY(RUBY_ATOMIC_EXCHANGE(heap_locked, 1))) heap_wait();
+}
+
+static inline void
+heap_unlock(void)
+{
+    RUBY_ATOMIC_SET(heap_locked, 0);
+}
+
 #ifndef _WIN32
-static pthread_mutex_t heap_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t heap_once = PTHREAD_ONCE_INIT;
-static void heap_lock_raw(void) { pthread_mutex_lock(&heap_mutex); }
-static void heap_unlock(void) { pthread_mutex_unlock(&heap_mutex); }
 static void heap_atfork_child(void);
-static void heap_init_once(void) { pthread_atfork(heap_lock_raw, heap_unlock, heap_atfork_child); }
+static void heap_atfork_prepare(void) { heap_lock_raw(); }
+static void heap_atfork_parent(void) { heap_unlock(); }
+static void heap_init_once(void) { pthread_atfork(heap_atfork_prepare, heap_atfork_parent, heap_atfork_child); }
 static void heap_lock(void) { pthread_once(&heap_once, heap_init_once); heap_lock_raw(); }
 #else
-static rb_nativethread_lock_t heap_mutex = SRWLOCK_INIT;
-static void heap_lock(void) { rb_native_mutex_lock(&heap_mutex); }
-static void heap_unlock(void) { rb_native_mutex_unlock(&heap_mutex); }
+static void heap_lock(void) { heap_lock_raw(); }
 #endif
 
 static size_t
@@ -196,10 +222,12 @@ static struct free_block *
 bin_take(uint32_t units)
 {
     for (int i = bin_index(units); i < BINS; i++) {
-        if (!(heap.nonempty[i / 64] >> (i % 64))) {
+        const uint64_t rest = heap.nonempty[i / 64] >> (i % 64);
+        if (!rest) {
             i |= 63; /* nothing else in this word */
             continue;
         }
+        i += ntz_int64(rest);
         for (struct free_block *f = heap.bins[i]; f; f = f->next) {
             if (block_units(&f->header) >= units) {
                 bin_remove(f);

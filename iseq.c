@@ -1260,6 +1260,10 @@ static const uint16_t insn_info_events[] = {0, 0x1, 0x60, 0x10, 0x200, 0x9, 0x10
 #define INSN_INFO_LINE_ESCAPE 3u
 #define INSN_INFO_EVENT_ESCAPE 7u
 STATIC_ASSERT(insn_info_event_codes, numberof(insn_info_events) <= INSN_INFO_EVENT_ESCAPE);
+/* a record byte, a distance, a line delta and the events */
+#define INSN_INFO_RECORD_MAX (1 + 9 + 9 + sizeof(rb_iseq_events_t))
+/* the location's five numbers and the three counts */
+#define INSN_INFO_HEADER_MAX (8 * 9)
 
 static size_t
 insn_info_write_uint(uint8_t *out, uint32_t v)
@@ -1652,28 +1656,36 @@ rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_in
     struct iseq_insn_info_view old;
     rb_iseq_insn_info_view(body, &old);
 
-    unsigned int node_count;
-    const size_t stream_size = insn_info_encode(NULL, NULL, entries, positions, size, first_lineno);
-    const size_t node_ids_bytes = insn_info_pack_node_ids(NULL, node_ids, node_ids_size, &node_count);
+    /* Encode into scratch space which is surely big enough, as the sizes are
+     * only known afterwards. */
     const size_t checkpoints_size = iseq_insn_info_checkpoint_count(size) * sizeof(struct iseq_insn_info_checkpoint);
+    const size_t scratch_size = checkpoints_size + (size_t)size * INSN_INFO_RECORD_MAX + (size_t)node_ids_size * 2;
+    uint8_t local[1024], *scratch = local;
+    VALUE tmpbuf = 0;
+    if (scratch_size > sizeof(local)) scratch = ALLOCV_N(uint8_t, tmpbuf, scratch_size);
 
-    size_t len = insn_info_write_location(NULL, first_lineno, old.node_id, &old.code_location);
-    len += insn_info_write_uint(NULL, size);
+    size_t stream_size = 0, node_ids_bytes = 0;
+    unsigned int node_count = 0;
     if (size) {
-        len += insn_info_write_uint(NULL, (uint32_t)stream_size);
-        len += insn_info_write_uint(NULL, node_count);
-        len += checkpoints_size + stream_size + node_ids_bytes;
+        stream_size = insn_info_encode(scratch + checkpoints_size, scratch, entries, positions, size, first_lineno);
+        node_ids_bytes = insn_info_pack_node_ids(scratch + checkpoints_size + stream_size,
+                                                 node_ids, node_ids_size, &node_count);
     }
 
-    uint8_t *info = rb_iseq_heap_alloc(len);
-    uint8_t *p = info + insn_info_write_location(info, first_lineno, old.node_id, &old.code_location);
-    p += insn_info_write_uint(p, size);
+    uint8_t head[INSN_INFO_HEADER_MAX];
+    size_t head_size = insn_info_write_location(head, first_lineno, old.node_id, &old.code_location);
+    head_size += insn_info_write_uint(head + head_size, size);
     if (size) {
-        p += insn_info_write_uint(p, (uint32_t)stream_size);
-        p += insn_info_write_uint(p, node_count);
-        insn_info_encode(p + checkpoints_size, p, entries, positions, size, first_lineno);
-        insn_info_pack_node_ids(p + checkpoints_size + stream_size, node_ids, node_ids_size, &node_count);
+        head_size += insn_info_write_uint(head + head_size, (uint32_t)stream_size);
+        head_size += insn_info_write_uint(head + head_size, node_count);
     }
+    const size_t body_size = size ? checkpoints_size + stream_size + node_ids_bytes : 0;
+
+    uint8_t *info = rb_iseq_heap_alloc(head_size + body_size);
+    memcpy(info, head, head_size);
+    memcpy(info + head_size, scratch, body_size);
+    if (tmpbuf) ALLOCV_END(tmpbuf);
+
     iseq_part_free(body, body->insns_info);
     insn_info_stale();
     body->insns_info = info;

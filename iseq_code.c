@@ -67,13 +67,26 @@ operand_width(char type)
     return (type == TS_NUM || type == TS_LINDEX) ? ISEQ_NUM_WIDTH : ISEQ_WORD_WIDTH;
 }
 
+/* wide says whether any operand is escaped */
+static inline void
+write_opcode(rb_code_t *pc, int insn, int wide)
+{
+#if OPT_DIRECT_THREADED_CODE
+    const int16_t opcode = rb_iseq_insn_opcode[wide][insn];
+#else
+    const int16_t opcode = (int16_t)insn;
+#endif
+    memcpy(pc, &opcode, sizeof(opcode));
+}
+
 void
 rb_iseq_insn_write(rb_code_t *pc, int insn)
 {
+    int wide = 0;
+
 #if OPT_DIRECT_THREADED_CODE
     const char *types = insn_op_types(rb_vm_insn_decode(insn));
     const rb_code_t *p = pc + ISEQ_OPCODE_WIDTH;
-    int wide = 0;
 
     for (int i = 0; types[i]; i++) {
         const unsigned int width = operand_width(types[i]);
@@ -81,11 +94,8 @@ rb_iseq_insn_write(rb_code_t *pc, int insn)
         if (len != width) wide = 1;
         p += len;
     }
-    const int16_t opcode = rb_iseq_insn_opcode[wide][insn];
-#else
-    const int16_t opcode = (int16_t)insn;
 #endif
-    memcpy(pc, &opcode, sizeof(opcode));
+    write_opcode(pc, insn, wide);
 }
 
 unsigned int
@@ -198,7 +208,7 @@ struct rb_iseq_builder {
     struct literal_pool pools[2];
     unsigned int insn_count, operand_count;
     unsigned int max_insns, max_operands;
-    unsigned int code_size;
+    unsigned int code_size; /* so far, without any escapes added by layout */
     bool wide_operand; /* a number or offset which needs an escape */
 
     /* offsets in the block, set by layout */
@@ -218,9 +228,11 @@ rb_iseq_builder_new(VALUE *tmpbuf, unsigned int max_insns, unsigned int max_oper
         (size_t)max_operands * 2 * (sizeof(VALUE) + sizeof(uintptr_t)) +
         64;
     char *p = rb_alloc_tmp_buffer(tmpbuf, (long)size, true);
-    memset(p, 0, size);
 
+    /* The arrays are written before they are read.  What the GC finds in the
+     * rest of them can at worst pin an object. */
     struct rb_iseq_builder *b = (struct rb_iseq_builder *)p;
+    memset(b, 0, sizeof(*b));
     p += sizeof(*b);
 #define CARVE(field, type, n) \
     p = (char *)(((uintptr_t)p + 7) & ~(uintptr_t)7); field = (type *)p; p += (size_t)(n) * sizeof(type)
@@ -231,6 +243,7 @@ rb_iseq_builder_new(VALUE *tmpbuf, unsigned int max_insns, unsigned int max_oper
         CARVE(b->pools[i].keys, uintptr_t, max_operands);
     }
 #undef CARVE
+    b->insns[0] = (struct builder_insn){0};
     b->max_insns = max_insns;
     b->max_operands = max_operands;
     return b;
@@ -251,8 +264,10 @@ rb_iseq_builder_insn(struct rb_iseq_builder *b, int insn)
     RUBY_ASSERT(b->insn_count < b->max_insns);
     b->insns[b->insn_count++] = (struct builder_insn){
         .first_operand = b->operand_count,
+        .pos = b->code_size,
         .insn = (uint16_t)insn,
     };
+    b->code_size += ISEQ_OPCODE_WIDTH;
     b->insns[b->insn_count].first_operand = b->operand_count;
 }
 
@@ -280,6 +295,7 @@ builder_operand(struct rb_iseq_builder *b, enum operand_kind kind, uint64_t v)
     }
     b->operands[b->operand_count++] = (struct builder_operand){ .v = v, .kind = kind, .width = width, .base_width = width };
     b->insns[b->insn_count].first_operand = b->operand_count;
+    b->code_size += width;
 }
 
 void
@@ -491,6 +507,11 @@ rb_iseq_builder_layout(struct rb_iseq_builder *b, const struct rb_iseq_constant_
 
     /* Operands start out at their base width and only ever escape.  Growing an
      * instruction only moves things further apart, so this converges. */
+    /* Positions are as the builder added them up.  In a small block with no
+     * wide operand no distance or jump can be too far, so they are final. */
+    b->insns[b->insn_count].pos = b->code_size;
+    if (!b->wide_operand && b->prefix_size + b->code_size < INT16_MAX) return b->code_size;
+
     bool grew;
     do {
         unsigned int pos = 0;
@@ -506,8 +527,6 @@ rb_iseq_builder_layout(struct rb_iseq_builder *b, const struct rb_iseq_constant_
         b->code_size = pos;
 
         grew = false;
-        /* In a small block no distance or jump can be too far. */
-        if (!b->wide_operand && b->prefix_size + pos < INT16_MAX) break;
         for (unsigned int i = 0; i < b->insn_count; i++) {
             const struct builder_insn *insn = &b->insns[i];
             unsigned int at = insn->pos + ISEQ_OPCODE_WIDTH;
@@ -564,14 +583,15 @@ rb_iseq_builder_finish(struct rb_iseq_builder *b, const rb_iseq_t *iseq)
         const struct builder_insn *insn = &b->insns[i];
         rb_code_t *p = code + insn->pos;
         p += ISEQ_OPCODE_WIDTH;
+        int wide = 0;
         for (unsigned int j = insn->first_operand; j < insn[1].first_operand; j++) {
             const struct builder_operand *op = &b->operands[j];
+            wide |= op->width != op->base_width;
             uint64_t v = operand_encoding(b, insn, insn[1].pos, op, (unsigned int)(p - code));
             p = write_operand(p, v, op->base_width, op->width);
         }
         RUBY_ASSERT(p == code + insn[1].pos);
-        /* last, as the opcode depends on the operands' widths */
-        rb_iseq_insn_write(code + insn->pos, insn->insn);
+        write_opcode(code + insn->pos, insn->insn, wide);
     }
 
     for (int i = 0; i < 2; i++) {
