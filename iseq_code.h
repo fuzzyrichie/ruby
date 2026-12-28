@@ -46,7 +46,7 @@
       call data            ISEQ_CALL_DATA()
       raw literals         IDs and C pointers
       object literals      marked by the GC
-      struct rb_iseq_code_header
+      struct rb_iseq_literal_counts, if there are literals
       opt_table            (opt_num + 1) VALUEs
       code                 body->iseq_encoded
 

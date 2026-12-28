@@ -465,9 +465,10 @@ rb_iseq_mark_and_move_each_body_value(const struct rb_gc_mark_ctx *ctx, const rb
     }
 
     if (body->iseq_encoded) {
-        const struct rb_iseq_code_header *header = rb_iseq_code_header(body);
-        for (unsigned int i = 0; i < header->literal_count; i++) {
-            rb_gc_mark_and_move_ctx(ctx, &header->literals[i]);
+        unsigned int literal_count;
+        VALUE *literals = rb_iseq_object_literals(body, &literal_count);
+        for (unsigned int i = 0; i < literal_count; i++) {
+            rb_gc_mark_and_move_ctx(ctx, &literals[i]);
         }
     }
 }
@@ -1004,10 +1005,7 @@ rb_iseq_compact(rb_iseq_t *iseq)
 
     struct rb_iseq_constant_body *const body = to[PART_BODY];
     if (from[PART_CODE]) {
-        const ptrdiff_t moved = (char *)to[PART_CODE] - (const char *)from[PART_CODE];
-        body->iseq_encoded = old->iseq_encoded + moved;
-        struct rb_iseq_code_header *header = rb_iseq_code_header(body);
-        header->literals = (VALUE *)((char *)header->literals + moved);
+        body->iseq_encoded = old->iseq_encoded + ((char *)to[PART_CODE] - (const char *)from[PART_CODE]);
     }
     body->insns_info = to[PART_INSNS_INFO];
     if (from[PART_LOCAL_TABLE]) {

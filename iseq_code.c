@@ -432,8 +432,10 @@ operand_encoding(const struct rb_iseq_builder *b, const struct builder_insn *ins
 #define ROUND8(n) (((size_t)(n) + 7) & ~(size_t)7)
 
 /* Offsets of the parts of a code block. */
+STATIC_ASSERT(iseq_call_data_size, sizeof(struct rb_call_data) == ISEQ_CALL_DATA_SIZE);
+
 struct block_layout {
-    size_t is_entries, call_data, pool[2], header, code;
+    size_t is_entries, call_data, pool[2], counts, code;
 };
 
 static struct block_layout
@@ -447,34 +449,35 @@ block_layout(const struct rb_iseq_constant_body *body, unsigned int raw_count, u
     l.is_entries = offset;
     offset = ROUND8(offset + ISEQ_IS_BYTESIZE(body));
     l.call_data = offset;
-    offset = ROUND8(offset + iseq_body_ci_size(body) * sizeof(struct rb_call_data));
+    offset = rb_iseq_literals_offset(body);
     l.pool[ISEQ_LITERAL_RAW] = offset;
-    offset += raw_count * sizeof(VALUE);
-    l.pool[ISEQ_LITERAL_OBJECT] = offset;
-    offset += object_count * sizeof(VALUE);
-    offset = ROUND8(offset);
-    l.header = offset;
-    offset += sizeof(struct rb_iseq_code_header);
+    l.pool[ISEQ_LITERAL_OBJECT] = offset + raw_count * sizeof(VALUE);
+    offset += rb_iseq_literals_bytes(raw_count, object_count);
+    l.counts = offset - (raw_count || object_count ? sizeof(struct rb_iseq_literal_counts) : 0);
     offset += iseq_opt_table_size(body) * sizeof(VALUE);
     l.code = offset;
     return l;
 }
 
-/* Set up the header of a filled block and make the iseq use it. */
+/* Record the literal counts of a filled block and make the iseq use it. */
 static void
-block_publish(const rb_iseq_t *iseq, char *block, const struct block_layout *l, unsigned int object_count)
+block_publish(const rb_iseq_t *iseq, char *block, const struct block_layout *l,
+              unsigned int raw_count, unsigned int object_count)
 {
-    struct rb_iseq_code_header *header = (struct rb_iseq_code_header *)(block + l->header);
-    header->literals = (VALUE *)(block + l->pool[ISEQ_LITERAL_OBJECT]);
-    header->literal_count = object_count;
-    header->prefix_size = (uint32_t)l->code;
+    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
+    body->has_literals = raw_count || object_count;
+    if (body->has_literals) {
+        const struct rb_iseq_literal_counts counts = { raw_count, object_count };
+        memcpy(block + l->counts, &counts, sizeof(counts));
+    }
 
     /* Publishing the code makes the literals visible to the GC. */
-    ISEQ_BODY(iseq)->iseq_encoded = (rb_code_t *)block + l->code;
+    body->iseq_encoded = (rb_code_t *)block + l->code;
 
+    const VALUE *const objects = (const VALUE *)(block + l->pool[ISEQ_LITERAL_OBJECT]);
     for (unsigned int i = 0; i < object_count; i++) {
-        if (!SPECIAL_CONST_P(header->literals[i])) {
-            RB_OBJ_WRITTEN((VALUE)iseq, Qundef, header->literals[i]);
+        if (!SPECIAL_CONST_P(objects[i])) {
+            RB_OBJ_WRITTEN((VALUE)iseq, Qundef, objects[i]);
         }
     }
 }
@@ -482,8 +485,7 @@ block_publish(const rb_iseq_t *iseq, char *block, const struct block_layout *l, 
 const VALUE *
 rb_iseq_raw_literals(const struct rb_iseq_constant_body *body)
 {
-    const struct block_layout l = block_layout(body, 0, 0);
-    return (const VALUE *)((const char *)rb_iseq_code_block(body) + l.pool[ISEQ_LITERAL_RAW]);
+    return (const VALUE *)((const char *)rb_iseq_code_block(body) + rb_iseq_literals_offset(body));
 }
 
 void
@@ -498,7 +500,7 @@ rb_iseq_code_restore(const rb_iseq_t *iseq,
     memcpy(block + l.code, code, code_size);
     if (raw_count) MEMCPY(block + l.pool[ISEQ_LITERAL_RAW], raw, VALUE, raw_count);
     if (object_count) MEMCPY(block + l.pool[ISEQ_LITERAL_OBJECT], objects, VALUE, object_count);
-    block_publish(iseq, block, &l, object_count);
+    block_publish(iseq, block, &l, raw_count, object_count);
 }
 
 unsigned int
@@ -614,5 +616,5 @@ rb_iseq_builder_finish(struct rb_iseq_builder *b, const rb_iseq_t *iseq)
 
     const struct block_layout l = block_layout(body, b->pools[ISEQ_LITERAL_RAW].size,
                                                b->pools[ISEQ_LITERAL_OBJECT].size);
-    block_publish(iseq, block, &l, b->pools[ISEQ_LITERAL_OBJECT].size);
+    block_publish(iseq, block, &l, b->pools[ISEQ_LITERAL_RAW].size, b->pools[ISEQ_LITERAL_OBJECT].size);
 }

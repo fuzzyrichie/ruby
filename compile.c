@@ -13396,9 +13396,8 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     const unsigned int iseq_size = iseq_body_iseq_size(body);
-    const struct rb_iseq_code_header *header = rb_iseq_code_header(body);
-    const VALUE *const objects = header->literals;
-    const unsigned int object_count = header->literal_count;
+    unsigned int object_count;
+    const VALUE *const objects = rb_iseq_object_literals(body, &object_count);
     const VALUE *const raw = rb_iseq_raw_literals(body);
     const unsigned int raw_max = (unsigned int)(objects - raw);
     unsigned int raw_count = 0;

@@ -557,6 +557,7 @@ struct rb_iseq_constant_body {
     bool accesses_outer_variables : 1; // see rb_iseq_outer_variables()
     bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
     bool has_catch_table : 1; // the code block has a slot for it
+    bool has_literals : 1; // the code block has literal pools and their counts
 
     /* Read with iseq_body_iseq_size() and friends. If any size doesn't fit, all of them are
      * in the tail of variable instead. */
@@ -704,27 +705,13 @@ iseq_param_opt_num(const struct rb_iseq_constant_body *body)
     return iseq_param_ext_p(body) ? iseq_param_ext(body)->opt_num : body->param.packed.opt_num;
 }
 
-/* What sits just before the code of an iseq, see iseq_code.h */
-struct rb_iseq_code_header {
-    VALUE *literals;            /* object literals */
-    uint32_t literal_count;     /* of object literals */
-    uint32_t prefix_size;       /* bytes from the start of the block to the code */
+/* What sits between the literals and the opt table, see iseq_code.h */
+struct rb_iseq_literal_counts {
+    uint32_t raw_count;
+    uint32_t object_count;
 };
 
-/* Valid once body->iseq_encoded is set. */
-static inline struct rb_iseq_code_header *
-rb_iseq_code_header(const struct rb_iseq_constant_body *body)
-{
-    int opt_num = iseq_param_opt_num(body);
-    size_t opt_size = opt_num > 0 ? (size_t)opt_num + 1 : 0;
-    return (struct rb_iseq_code_header *)((VALUE *)body->iseq_encoded - opt_size) - 1;
-}
-
-static inline void *
-rb_iseq_code_block(const struct rb_iseq_constant_body *body)
-{
-    return body->iseq_encoded - rb_iseq_code_header(body)->prefix_size;
-}
+static inline void *rb_iseq_code_block(const struct rb_iseq_constant_body *body);
 
 /* Where the inline caches are in the code block: after the catch table slot. */
 static inline size_t
@@ -748,6 +735,65 @@ ISEQ_CALL_DATA(const struct rb_iseq_constant_body *body)
     if (!body->iseq_encoded || !iseq_body_ci_size(body)) return NULL;
     size_t offset = ISEQ_IS_OFFSET(body) + ((ISEQ_IS_BYTESIZE(body) + 7) & ~(size_t)7);
     return (struct rb_call_data *)((char *)rb_iseq_code_block(body) + offset);
+}
+
+/* struct rb_call_data, which is not always complete here */
+#define ISEQ_CALL_DATA_SIZE (2 * sizeof(void *))
+
+/* Where the literal pools are in the code block: after the call data. */
+static inline size_t
+rb_iseq_literals_offset(const struct rb_iseq_constant_body *body)
+{
+    size_t offset = (ISEQ_IS_OFFSET(body) + ISEQ_IS_BYTESIZE(body) + 7) & ~(size_t)7;
+    return (offset + iseq_body_ci_size(body) * ISEQ_CALL_DATA_SIZE + 7) & ~(size_t)7;
+}
+
+/* The literal pools and their counts, which iseqs with no literals do without. */
+static inline size_t
+rb_iseq_literals_bytes(unsigned int raw_count, unsigned int object_count)
+{
+    size_t count = (size_t)raw_count + object_count;
+    if (!count) return 0;
+    return ((count * sizeof(VALUE) + 7) & ~(size_t)7) + sizeof(struct rb_iseq_literal_counts);
+}
+
+/* Only if body->has_literals: just before the opt table. */
+static inline const struct rb_iseq_literal_counts *
+rb_iseq_literal_counts(const struct rb_iseq_constant_body *body)
+{
+    int opt_num = iseq_param_opt_num(body);
+    size_t opt_size = opt_num > 0 ? (size_t)opt_num + 1 : 0;
+    const char *opt_table = (const char *)((const VALUE *)body->iseq_encoded - opt_size);
+    return (const struct rb_iseq_literal_counts *)opt_table - 1;
+}
+
+/* The start of the code block, whose size is worked out rather than stored.
+ * Valid once body->iseq_encoded is set. */
+static inline void *
+rb_iseq_code_block(const struct rb_iseq_constant_body *body)
+{
+    int opt_num = iseq_param_opt_num(body);
+    size_t size = rb_iseq_literals_offset(body) + (opt_num > 0 ? (size_t)opt_num + 1 : 0) * sizeof(VALUE);
+    if (body->has_literals) {
+        const struct rb_iseq_literal_counts *counts = rb_iseq_literal_counts(body);
+        size += rb_iseq_literals_bytes(counts->raw_count, counts->object_count);
+    }
+    return body->iseq_encoded - size;
+}
+
+/* The object literals, which the GC marks, after the raw ones.  With none, this
+ * is still where they would be, so pointer arithmetic on it is safe. */
+static inline VALUE *
+rb_iseq_object_literals(const struct rb_iseq_constant_body *body, unsigned int *count)
+{
+    unsigned int raw_count = 0;
+    *count = 0;
+    if (body->has_literals) {
+        const struct rb_iseq_literal_counts *counts = rb_iseq_literal_counts(body);
+        raw_count = counts->raw_count;
+        *count = counts->object_count;
+    }
+    return (VALUE *)((char *)rb_iseq_code_block(body) + rb_iseq_literals_offset(body)) + raw_count;
 }
 
 /* Iseqs with a catch table have a slot for it at the start of the code block. */
