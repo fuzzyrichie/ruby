@@ -577,7 +577,7 @@ yjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
     jit_data->entry_calls++;
     if (rb_yjit_threshold_hit(jit_data)) {
         rb_yjit_compile_iseq(iseq, ec, false);
-        return ISEQ_BODY(iseq)->jit_entry;
+        return *rb_iseq_jit_cell(ISEQ_BODY(iseq));
     }
     return NULL;
 }
@@ -586,7 +586,7 @@ static inline rb_jit_func_t
 yjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    rb_jit_func_t jit_entry = ISEQ_BODY(iseq)->jit_entry;
+    rb_jit_func_t jit_entry = *rb_iseq_jit_cell(ISEQ_BODY(iseq));
 
     if (RB_LIKELY(jit_entry != NULL)) {
         return jit_entry;
@@ -622,7 +622,7 @@ zjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
     // At call-threshold, compile the ISEQ with ZJIT.
     if (entry_calls == rb_zjit_call_threshold) {
         rb_zjit_compile_iseq(iseq, ec, false);
-        return ISEQ_BODY(iseq)->jit_entry;
+        return *rb_iseq_jit_cell(ISEQ_BODY(iseq));
     }
     return NULL;
 }
@@ -631,7 +631,7 @@ static inline rb_jit_func_t
 zjit_compile(rb_execution_context_t *ec)
 {
     const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    rb_jit_func_t jit_entry = ISEQ_BODY(iseq)->jit_entry;
+    rb_jit_func_t jit_entry = *rb_iseq_jit_cell(ISEQ_BODY(iseq));
 
     if (RB_LIKELY(jit_entry != NULL)) {
         return jit_entry;
@@ -1022,7 +1022,7 @@ vm_set_top_stack(rb_execution_context_t *ec, const rb_iseq_t *iseq, const rb_box
                   GC_GUARDED_PTR(box),
                   (VALUE)vm_cref_new_toplevel(ec), /* cref or me */
                   ISEQ_BODY(iseq)->iseq_encoded, ec->cfp->sp,
-                  ISEQ_BODY(iseq)->local_table_size, ISEQ_BODY(iseq)->stack_max);
+                  ISEQ_BODY(iseq)->local_table_size, rb_iseq_stack_max(ISEQ_BODY(iseq)));
 }
 
 static void
@@ -1033,7 +1033,7 @@ vm_set_eval_stack(rb_execution_context_t *ec, const rb_iseq_t *iseq, const rb_cr
                   (VALUE)cref, /* cref or me */
                   ISEQ_BODY(iseq)->iseq_encoded,
                   ec->cfp->sp, ISEQ_BODY(iseq)->local_table_size,
-                  ISEQ_BODY(iseq)->stack_max);
+                  rb_iseq_stack_max(ISEQ_BODY(iseq)));
 }
 
 static void
@@ -2047,7 +2047,7 @@ invoke_block(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE self, cons
                   ISEQ_BODY(iseq)->iseq_encoded + opt_pc,
                   ec->cfp->sp + arg_size,
                   ISEQ_BODY(iseq)->local_table_size - arg_size,
-                  ISEQ_BODY(iseq)->stack_max);
+                  rb_iseq_stack_max(ISEQ_BODY(iseq)));
 }
 
 static inline void
@@ -2064,7 +2064,7 @@ invoke_bmethod(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE self, co
                   ISEQ_BODY(iseq)->iseq_encoded + opt_pc,
                   ec->cfp->sp + 1 /* self */ + arg_size,
                   ISEQ_BODY(iseq)->local_table_size - arg_size,
-                  ISEQ_BODY(iseq)->stack_max);
+                  rb_iseq_stack_max(ISEQ_BODY(iseq)));
 
     VM_ENV_FLAGS_SET(ec->cfp->ep, VM_FRAME_FLAG_FINISH);
 }
@@ -3590,7 +3590,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
                           ISEQ_BODY(catch_iseq)->iseq_encoded,
                           cfp->sp + arg_size /* push value */,
                           ISEQ_BODY(catch_iseq)->local_table_size - arg_size,
-                          ISEQ_BODY(catch_iseq)->stack_max);
+                          rb_iseq_stack_max(ISEQ_BODY(catch_iseq)));
 
             state = 0;
             ec->tag->state = TAG_NONE;

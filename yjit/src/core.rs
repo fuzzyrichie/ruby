@@ -1705,6 +1705,13 @@ type VersionMap = Vec<VersionList>;
 struct MutableBranchList(Cell<Box<[BranchRef]>>);
 
 impl MutableBranchList {
+    fn is_empty(&self) -> bool {
+        let list = self.0.take();
+        let empty = list.is_empty();
+        self.0.set(list);
+        empty
+    }
+
     fn push(&self, branch: BranchRef) {
         // Temporary move the boxed slice out of self.
         // oom=abort is load bearing here...
@@ -3273,7 +3280,11 @@ fn gen_entry_point_body(blockid: BlockId, stack_size: u8, ec: EcPtr, jit_excepti
         // If the block contains no Ruby instructions
         Some(block) => {
             let block = unsafe { block.as_ref() };
-            if block.iseq_range.is_empty() {
+            // `enter` does nothing, so compiling only it amounts to the same,
+            // unless the block then goes on to another one
+            let header_only = block.iseq_range.start == 0 && block.outgoing.is_empty()
+                && u32::from(block.iseq_range.end) == unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(blockid.iseq, 0)) };
+            if block.iseq_range.is_empty() || header_only {
                 return None;
             }
         }

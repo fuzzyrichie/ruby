@@ -7513,7 +7513,9 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
     // Expect only two instructions and one possible operand
     // NOTE: If an ISEQ has an optional keyword parameter with a default value that requires
     // computation, the ISEQ will always have more than two instructions and won't be inlined.
-    let iseq_size = unsafe { get_iseq_encoded_size(iseq) };
+    // Offsets are from the start of the code; `body` is where the `enter` header ends.
+    let body = unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, 0)) };
+    let iseq_size = unsafe { get_iseq_encoded_size(iseq) } - body;
     // Exactly two instructions: each is at least an opcode long, and at most
     // an opcode and one unescaped operand.
     if iseq_size > 16 {
@@ -7521,14 +7523,14 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
     }
 
     // Get the first two instructions
-    let first_len = unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, 0)) };
+    let first_len = unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, body)) };
     if first_len >= iseq_size
-        || first_len + unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, first_len)) } != iseq_size
+        || first_len + unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, body + first_len)) } != iseq_size
     {
         return None;
     }
-    let first_insn = iseq_opcode_at_idx(iseq, 0);
-    let second_insn = iseq_opcode_at_idx(iseq, first_len);
+    let first_insn = iseq_opcode_at_idx(iseq, body);
+    let second_insn = iseq_opcode_at_idx(iseq, body + first_len);
 
     // Extract the return value if known
     if second_insn != YARVINSN_leave {
@@ -7553,7 +7555,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
                 return None;
             }
 
-            let ep_offset = unsafe { rb_jit_get_arg(rb_iseq_pc_at_idx(iseq, 0), 0) }.as_u32();
+            let ep_offset = unsafe { rb_jit_get_arg(rb_iseq_pc_at_idx(iseq, body), 0) }.as_u32();
             let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
 
             // Only inline getlocal on a parameter. DCE in the IESQ builder can
@@ -7576,7 +7578,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
             return None;
         }
         YARVINSN_putnil => Some(IseqReturn::Value(Qnil)),
-        YARVINSN_putobject => Some(IseqReturn::Value(unsafe { rb_jit_get_arg(rb_iseq_pc_at_idx(iseq, 0), 0) })),
+        YARVINSN_putobject => Some(IseqReturn::Value(unsafe { rb_jit_get_arg(rb_iseq_pc_at_idx(iseq, body), 0) })),
         YARVINSN_putobject_INT2FIX_0_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(0))),
         YARVINSN_putobject_INT2FIX_1_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(1))),
         // We don't support invokeblock for now. Such ISEQs are likely not used by blocks anyway.
@@ -10940,6 +10942,7 @@ fn get_gen_fn(opcode: VALUE) -> Option<InsnGenFn> {
 
     match opcode {
         YARVINSN_nop => Some(gen_nop),
+        YARVINSN_enter => Some(gen_nop),
         YARVINSN_pop => Some(gen_pop),
         YARVINSN_dup => Some(gen_dup),
         YARVINSN_dupn => Some(gen_dupn),

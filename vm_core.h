@@ -509,17 +509,20 @@ union rb_iseq_param_word {
 };
 STATIC_ASSERT(sizeof_iseq_param_word, sizeof(union rb_iseq_param_word) == sizeof(uint64_t));
 
+/* A memo slot holding the address of an iseq's JIT code, see insns.def */
+typedef VALUE *JIT_CELL;
+extern char *rb_vm_memo_base;
+
 struct rb_iseq_constant_body {
     /* Fields read when pushing a frame for this iseq come first, so that a
      * call touches a single cache line of the body. */
 #if USE_YJIT || USE_ZJIT
     // Function pointer for JIT code on jit_exec(), kept here to avoid a pointer chase into rb_iseq_jit_data.
-    rb_jit_func_t jit_entry;
 #endif
     /* Variable length code, preceded by the `opt_table`, literals and inline
      * caches in one block of the iseq heap, see iseq_code.h */
+    VALUE *memo_end; /* this iseq's run of the memo table ends here */
     rb_code_t *iseq_encoded;
-    unsigned int stack_max; /* for stack overflow check */
     unsigned int local_table_size;
 
     /**
@@ -777,7 +780,7 @@ rb_iseq_literal_counts(const struct rb_iseq_constant_body *body)
 {
     int opt_num = iseq_param_opt_num(body);
     size_t opt_size = opt_num > 0 ? (size_t)opt_num + 1 : 0;
-    const char *opt_table = (const char *)((const VALUE *)body->iseq_encoded - opt_size);
+    const char *opt_table = (const char *)(body->memo_end - opt_size);
     return (const struct rb_iseq_literal_counts *)opt_table - 1;
 }
 
@@ -792,7 +795,7 @@ rb_iseq_code_block(const struct rb_iseq_constant_body *body)
         const struct rb_iseq_literal_counts *counts = rb_iseq_literal_counts(body);
         size += rb_iseq_literals_bytes(counts->raw_count, counts->object_count);
     }
-    return body->iseq_encoded - size;
+    return (char *)body->memo_end - size;
 }
 
 /* The object literals, which the GC marks, after the raw ones.  With none, this
@@ -877,6 +880,26 @@ rb_iseq_insns_info_slot(const struct rb_iseq_constant_body *body)
     return (uint8_t **)((char *)body + rb_iseq_constant_body_size(body->has_parent));
 }
 
+/* The operands of the enter instruction, which starts the code: the opcode, the
+ * memo slot of the JIT code, then the stack depth as a number. */
+static inline rb_jit_func_t *
+rb_iseq_jit_cell(const struct rb_iseq_constant_body *body)
+{
+    uint32_t slot;
+    memcpy(&slot, body->iseq_encoded + 2, sizeof(slot));
+    return (rb_jit_func_t *)(rb_vm_memo_base + (size_t)slot * sizeof(VALUE));
+}
+
+static inline unsigned int
+rb_iseq_stack_max(const struct rb_iseq_constant_body *body)
+{
+    const unsigned char *p = (const unsigned char *)body->iseq_encoded + 2 + sizeof(uint32_t);
+    if (RB_LIKELY(*p != 0xff)) return *p;
+    uint64_t v; /* escaped */
+    memcpy(&v, p + 1, sizeof(v));
+    return (unsigned int)v;
+}
+
 /* The line info, see iseq.c.  Once compacted it follows the code, and the body
  * has no pointer to it.  NULL if there is none. */
 static inline uint8_t *
@@ -915,7 +938,7 @@ static inline const VALUE *
 iseq_param_opt_table(const struct rb_iseq_constant_body *body)
 {
     unsigned int size = iseq_opt_table_size(body);
-    return size ? (const VALUE *)body->iseq_encoded - size : NULL;
+    return size ? body->memo_end - size : NULL;
 }
 
 /* NULL unless the keyword parameters are stored out of line. */

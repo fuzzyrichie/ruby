@@ -86,7 +86,8 @@ rb_jit_iseq_word_size(const rb_iseq_t *iseq)
     const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
     unsigned int words = 0;
 
-    for (unsigned int i = 0; i < size; i += rb_iseq_insn_bytesize(encoded + i)) {
+    /* the enter header is left out, as it does nothing */
+    for (unsigned int i = rb_iseq_insn_bytesize(encoded); i < size; i += rb_iseq_insn_bytesize(encoded + i)) {
         words += insn_len(rb_iseq_bare_insn(encoded + i));
     }
     return words;
@@ -339,7 +340,7 @@ rb_get_iseq_body_iseq_encoded(const rb_iseq_t *iseq)
 unsigned
 rb_get_iseq_body_stack_max(const rb_iseq_t *iseq)
 {
-    return ISEQ_BODY(iseq)->stack_max;
+    return rb_iseq_stack_max(ISEQ_BODY(iseq));
 }
 
 enum rb_iseq_type
@@ -734,7 +735,7 @@ rb_iseq_reset_jit_func(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
     if (ISEQ_BODY(iseq)) {
-        ISEQ_BODY(iseq)->jit_entry = NULL;
+        if (ISEQ_BODY(iseq)->iseq_encoded) *rb_iseq_jit_cell(ISEQ_BODY(iseq)) = NULL;
     }
     struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
     if (jit_data) {

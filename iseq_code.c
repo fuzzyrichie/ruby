@@ -19,7 +19,231 @@
 #include "insns.inc"
 #include "insns_info.inc"
 
+#include <pthread.h>
+#include <sched.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
 STATIC_ASSERT(iseq_insn_max, VM_INSTRUCTION_SIZE <= ISEQ_INSN_MAX);
+
+/* Segments.  Freed pieces are only reused by requests of the same size.  A free
+ * piece holds the address of the next one in its first bytes; pieces too small
+ * for that are not reused.  Frees happen during sweep, so the bookkeeping only
+ * uses plain malloc. */
+struct size_class {
+    size_t size;
+    char *pieces;
+    struct size_class *next;
+};
+#define SIZE_CLASS_BUCKETS 4096
+struct segment {
+    struct rb_segment_header *blocks; /* newest first, which is where allocation happens */
+    size_t next_block_size, live;
+    struct size_class *freed[SIZE_CLASS_BUCKETS];
+};
+static struct segment segments[ISEQ_SEGMENT_COUNT];
+static rb_atomic_t segment_locked;
+char *rb_vm_memo_base;
+bool rb_vm_strip_debug;
+
+#define SEGMENT_MAGIC 0x53514552u /* "REQS" */
+#define SEGMENT_FIRST_BLOCK ((size_t)64 << 10)
+#define SEGMENT_LARGEST_STEP ((size_t)16 << 20) /* blocks double up to this */
+#define SEGMENT_HEADER_SIZE ((sizeof(struct rb_segment_header) + 15) & ~(size_t)15)
+/* a VALUE operand has 31 bits for its slot index */
+#define MEMO_REACH ((uintptr_t)1 << 34)
+STATIC_ASSERT(memo_reach, sizeof(void *) == 8);
+
+static void
+segment_lock(void)
+{
+    while (RB_UNLIKELY(RUBY_ATOMIC_EXCHANGE(segment_locked, 1))) sched_yield();
+}
+
+static void
+segment_unlock(void)
+{
+    RUBY_ATOMIC_SET(segment_locked, 0);
+}
+
+static void
+segment_report(void)
+{
+    static const char *const names[] = {"code", "memo", "debug"};
+    for (int i = 0; i < ISEQ_SEGMENT_COUNT; i++) {
+        size_t blocks = 0, size = 0, used = 0;
+        for (const struct rb_segment_header *h = segments[i].blocks; h; h = h->next) {
+            blocks++;
+            size += h->size;
+            used += h->used;
+        }
+        fprintf(stderr, "segment %-5s blocks=%zu size=%zu used=%zu live=%zu\n",
+                names[i], blocks, size, used, segments[i].live);
+    }
+}
+
+static void
+segments_init(void)
+{
+    for (int i = 0; i < ISEQ_SEGMENT_COUNT; i++) {
+        segments[i].next_block_size = SEGMENT_FIRST_BLOCK;
+    }
+    /* a fork must not catch another thread holding the lock */
+    pthread_atfork(segment_lock, segment_unlock, segment_unlock);
+    const char *strip = getenv("RUBY_STRIP_DEBUG");
+    rb_vm_strip_debug = strip && *strip == '1';
+    if (getenv("RUBY_SEGMENT_STATS")) atexit(segment_report);
+}
+
+static void *
+block_map(void *hint, size_t size, int flags)
+{
+    void *p = mmap(hint, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | flags, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+static bool
+memo_reachable_p(const void *p, size_t size)
+{
+    /* unsigned, as the base wraps below zero when the first block is mapped low */
+    return (uintptr_t)p - (uintptr_t)rb_vm_memo_base <= MEMO_REACH - size;
+}
+
+/* The first memo block is wherever the kernel puts it, with the base half the
+ * reach below, so that later ones can be on either side. */
+static void *
+memo_block_map(size_t size)
+{
+    char *p = block_map(NULL, size, 0);
+    if (!rb_vm_memo_base) {
+        if (p) rb_vm_memo_base = (char *)((uintptr_t)p - MEMO_REACH / 2);
+        return p;
+    }
+    if (p && memo_reachable_p(p, size)) return p;
+    if (p) munmap(p, size);
+
+#ifdef MAP_FIXED_NOREPLACE
+    char *const middle = rb_vm_memo_base + MEMO_REACH / 2;
+    for (size_t step = (size_t)64 << 20; step < MEMO_REACH / 2; step += (size_t)64 << 20) {
+        for (int side = -1; side <= 1; side += 2) {
+            p = block_map(middle + side * (ptrdiff_t)step, size, MAP_FIXED_NOREPLACE);
+            if (p && memo_reachable_p(p, size)) return p;
+            if (p) munmap(p, size);
+        }
+    }
+#endif
+    return NULL;
+}
+
+/* Add a block with room for size bytes.  Called with the lock held. */
+static bool
+segment_grow(enum rb_segment_kind kind, size_t size)
+{
+    struct segment *s = &segments[kind];
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t bytes = s->next_block_size;
+    if (bytes < size + SEGMENT_HEADER_SIZE) {
+        bytes = (size + SEGMENT_HEADER_SIZE + page - 1) & ~(page - 1);
+    }
+
+    struct rb_segment_header *h = kind == ISEQ_SEGMENT_MEMO ? memo_block_map(bytes) : block_map(NULL, bytes, 0);
+    if (!h) return false;
+    *h = (struct rb_segment_header){
+        .magic = SEGMENT_MAGIC,
+        .kind = (uint32_t)kind,
+        .size = bytes,
+        .used = SEGMENT_HEADER_SIZE,
+        .next = s->blocks,
+    };
+    s->blocks = h;
+    if (s->next_block_size < SEGMENT_LARGEST_STEP) s->next_block_size *= 2;
+    return true;
+}
+
+static inline size_t
+segment_size(enum rb_segment_kind kind, size_t size)
+{
+    return kind == ISEQ_SEGMENT_CODE ? size : (size + 7) & ~(size_t)7;
+}
+
+static struct size_class *
+segment_class(struct segment *s, size_t size, bool create)
+{
+    struct size_class **bucket = &s->freed[size % SIZE_CLASS_BUCKETS];
+    for (struct size_class *c = *bucket; c; c = c->next) {
+        if (c->size == size) return c;
+    }
+    if (!create) return NULL;
+    struct size_class *c = malloc(sizeof(*c));
+    if (c) {
+        *c = (struct size_class){ .size = size, .next = *bucket };
+        *bucket = c;
+    }
+    return c;
+}
+
+void *
+rb_segment_alloc(enum rb_segment_kind kind, size_t size)
+{
+    struct segment *s = &segments[kind];
+    size = segment_size(kind, size);
+    char *ptr = NULL;
+
+    segment_lock();
+    struct size_class *c = size ? segment_class(s, size, false) : NULL;
+    if (c && c->pieces) {
+        ptr = c->pieces;
+        memcpy(&c->pieces, ptr, sizeof(char *));
+    }
+    else if ((s->blocks && size <= s->blocks->size - s->blocks->used) || segment_grow(kind, size)) {
+        ptr = (char *)s->blocks + s->blocks->used;
+        s->blocks->used += size;
+    }
+    if (ptr) s->live += size;
+    segment_unlock();
+    if (!ptr) rb_memerror();
+    return ptr;
+}
+
+void
+rb_segment_free(enum rb_segment_kind kind, void *ptr, size_t size)
+{
+    struct segment *s = &segments[kind];
+    size = segment_size(kind, size);
+    if (!size) return;
+
+    segment_lock();
+    struct size_class *c = size >= sizeof(char *) ? segment_class(s, size, true) : NULL;
+    if (c) {
+        /* code pieces are not aligned */
+        memcpy(ptr, &c->pieces, sizeof(char *));
+        c->pieces = ptr;
+    }
+    s->live -= size;
+    segment_unlock();
+}
+
+bool
+rb_segment_has_p(enum rb_segment_kind kind, const void *ptr)
+{
+    const char *p = ptr;
+    bool found = false;
+
+    segment_lock();
+    for (const struct rb_segment_header *h = segments[kind].blocks; h && !found; h = h->next) {
+        found = p >= (const char *)h && p < (const char *)h + h->size;
+    }
+    segment_unlock();
+    return found;
+}
+
+int64_t
+rb_iseq_memo_index(const struct rb_iseq_constant_body *body)
+{
+    /* not the start: whether there is a catch table slot there can differ
+     * between the iseq dumped and the one loaded from it */
+    return ((char *)body->memo_end - rb_vm_memo_base) / (int64_t)sizeof(VALUE);
+}
 
 #if OPT_DIRECT_THREADED_CODE
 int rb_iseq_opcode_bias;
@@ -31,6 +255,7 @@ uint16_t rb_iseq_opcode_insn[0x10000];
 void
 rb_vm_encoded_insn_data_table_init(void)
 {
+    segments_init();
 #if OPT_DIRECT_THREADED_CODE
     const int *const *offsets = rb_vm_insn_offset_tables();
     int min = offsets[0][0], max = offsets[0][0];
@@ -64,7 +289,15 @@ rb_vm_encoded_insn_data_table_init(void)
 static inline unsigned int
 operand_width(char type)
 {
-    return (type == TS_NUM || type == TS_LINDEX) ? ISEQ_NUM_WIDTH : ISEQ_WORD_WIDTH;
+    switch (type) {
+      case TS_NUM:
+      case TS_LINDEX:
+        return ISEQ_NUM_WIDTH;
+      case TS_OFFSET:
+        return ISEQ_WORD_WIDTH;
+      default:
+        return ISEQ_SLOT_WIDTH;
+    }
 }
 
 /* wide says whether any operand is escaped */
@@ -126,13 +359,35 @@ rb_iseq_literal_slot(const rb_code_t *pc, int n)
         p += rb_code_operand_len(p, operand_width(types[i]));
     }
 
-    const rb_code_t *at = p;
-    uint64_t v = rb_code_word(&p);
+    uint32_t v = rb_code_slot(&p);
     if (types[n] == TS_VALUE || types[n] == TS_ISEQ) {
         if (v & 1) return NULL; /* inline special constant */
         v >>= 1;
     }
-    return (const VALUE *)(at - v);
+    return (const VALUE *)rb_vm_memo_base + v;
+}
+
+void
+rb_iseq_code_relocate(rb_code_t *pc, int insn, int64_t delta)
+{
+    const char *types = insn_op_types(insn);
+    rb_code_t *p = pc + ISEQ_OPCODE_WIDTH;
+
+    for (int i = 0; types[i]; i++) {
+        const unsigned int width = operand_width(types[i]);
+        if (width == ISEQ_SLOT_WIDTH) {
+            uint32_t v;
+            memcpy(&v, p, sizeof(v));
+            if (types[i] == TS_VALUE || types[i] == TS_ISEQ) {
+                if (!(v & 1)) v += (uint32_t)(delta * 2);
+            }
+            else {
+                v += (uint32_t)delta;
+            }
+            memcpy(p, &v, sizeof(v));
+        }
+        p += rb_code_operand_len(p, width);
+    }
 }
 
 VALUE
@@ -159,6 +414,7 @@ rb_iseq_operand(const rb_code_t *pc, int n)
       case TS_IC:
       case TS_IVC:
       case TS_ICVARC:
+      case TS_JITCELL:
       case TS_CALLDATA:
         return (VALUE)rb_code_ref(&p);
       case TS_NUM:
@@ -213,6 +469,7 @@ struct rb_iseq_builder {
 
     /* offsets in the block, set by layout */
     size_t is_entries_offset, call_data_offset, pool_offset[2], prefix_size;
+    uint64_t memo_index; /* of the run, known by finish */
 };
 
 #define LINEAR_POOL_MAX 16
@@ -285,6 +542,7 @@ needed_width(uint64_t v, unsigned int base_width, enum operand_kind kind)
         const int64_t s = (int64_t)v;
         return s >= INT16_MIN && s <= INT16_MAX && s != -1 ? base_width : base_width + ISEQ_ESCAPE_WIDTH;
     }
+    if (base_width == ISEQ_SLOT_WIDTH) return base_width;
     const uint64_t escape = base_width == ISEQ_NUM_WIDTH ? UINT8_MAX : UINT16_MAX;
     return v < escape ? base_width : base_width + ISEQ_ESCAPE_WIDTH;
 }
@@ -393,7 +651,7 @@ void
 rb_iseq_builder_value(struct rb_iseq_builder *b, uintptr_t key, VALUE value)
 {
     if (inline_value_p(value)) {
-        builder_operand(b, OPERAND_UINT, (uint16_t)(((uint64_t)value << 1) | 1));
+        builder_operand(b, OPERAND_UINT, (uint32_t)(((uint64_t)value << 1) | 1));
     }
     else {
         builder_literal(b, ISEQ_LITERAL_OBJECT, key, value, OPERAND_OBJECT_VALUE);
@@ -405,8 +663,8 @@ static uint64_t
 operand_encoding(const struct rb_iseq_builder *b, const struct builder_insn *insn, unsigned int next_pos,
                  const struct builder_operand *op, unsigned int pos)
 {
-    /* distance from the block offset to the operand */
-#define DISTANCE(offset) ((uint64_t)(b->prefix_size - (offset)) + pos)
+    /* the memo slot at this offset of the run */
+#define SLOT(offset) (b->memo_index + (offset) / sizeof(VALUE))
     switch ((enum operand_kind)op->kind) {
       case OPERAND_UINT:
         return op->v;
@@ -415,18 +673,18 @@ operand_encoding(const struct rb_iseq_builder *b, const struct builder_insn *ins
       case OPERAND_TARGET:
         return (uint64_t)((int64_t)b->insns[op->v].pos - (int64_t)next_pos);
       case OPERAND_RAW:
-        return DISTANCE(b->pool_offset[ISEQ_LITERAL_RAW] + op->v * sizeof(VALUE));
+        return SLOT(b->pool_offset[ISEQ_LITERAL_RAW] + op->v * sizeof(VALUE));
       case OPERAND_OBJECT:
-        return DISTANCE(b->pool_offset[ISEQ_LITERAL_OBJECT] + op->v * sizeof(VALUE));
+        return SLOT(b->pool_offset[ISEQ_LITERAL_OBJECT] + op->v * sizeof(VALUE));
       case OPERAND_OBJECT_VALUE:
-        return DISTANCE(b->pool_offset[ISEQ_LITERAL_OBJECT] + op->v * sizeof(VALUE)) << 1;
+        return SLOT(b->pool_offset[ISEQ_LITERAL_OBJECT] + op->v * sizeof(VALUE)) << 1;
       case OPERAND_CALL_DATA:
-        return DISTANCE(b->call_data_offset + op->v * sizeof(struct rb_call_data));
+        return SLOT(b->call_data_offset + op->v * sizeof(struct rb_call_data));
       case OPERAND_IS_ENTRY:
-        return DISTANCE(b->is_entries_offset + op->v);
+        return SLOT(b->is_entries_offset + op->v);
     }
     UNREACHABLE_RETURN(0);
-#undef DISTANCE
+#undef SLOT
 }
 
 #define ROUND8(n) (((size_t)(n) + 7) & ~(size_t)7)
@@ -462,7 +720,7 @@ block_layout(const struct rb_iseq_constant_body *body, unsigned int raw_count, u
 /* Record the literal counts of a filled block and make the iseq use it. */
 static void
 block_publish(const rb_iseq_t *iseq, char *block, const struct block_layout *l,
-              unsigned int raw_count, unsigned int object_count)
+              unsigned int raw_count, unsigned int object_count, rb_code_t *code)
 {
     struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
     body->has_literals = raw_count || object_count;
@@ -471,8 +729,10 @@ block_publish(const rb_iseq_t *iseq, char *block, const struct block_layout *l,
         memcpy(block + l->counts, &counts, sizeof(counts));
     }
 
+    body->memo_end = (VALUE *)(block + l->code);
+
     /* Publishing the code makes the literals visible to the GC. */
-    body->iseq_encoded = (rb_code_t *)block + l->code;
+    body->iseq_encoded = code;
 
     const VALUE *const objects = (const VALUE *)(block + l->pool[ISEQ_LITERAL_OBJECT]);
     for (unsigned int i = 0; i < object_count; i++) {
@@ -495,12 +755,13 @@ rb_iseq_code_restore(const rb_iseq_t *iseq,
                      const void *code, unsigned int code_size)
 {
     const struct block_layout l = block_layout(ISEQ_BODY(iseq), raw_count, object_count);
-    char *block = rb_iseq_heap_alloc(l.code + code_size);
+    char *block = rb_segment_alloc(ISEQ_SEGMENT_MEMO, l.code);
+    rb_code_t *insns = rb_segment_alloc(ISEQ_SEGMENT_CODE, code_size);
     memset(block, 0, l.code);
-    memcpy(block + l.code, code, code_size);
+    memcpy(insns, code, code_size);
     if (raw_count) MEMCPY(block + l.pool[ISEQ_LITERAL_RAW], raw, VALUE, raw_count);
     if (object_count) MEMCPY(block + l.pool[ISEQ_LITERAL_OBJECT], objects, VALUE, object_count);
-    block_publish(iseq, block, &l, raw_count, object_count);
+    block_publish(iseq, block, &l, raw_count, object_count, insns);
 }
 
 unsigned int
@@ -573,6 +834,10 @@ write_operand(rb_code_t *p, uint64_t v, unsigned int base_width, unsigned int wi
     else if (base_width == ISEQ_NUM_WIDTH) {
         p[0] = (rb_code_t)v;
     }
+    else if (base_width == ISEQ_SLOT_WIDTH) {
+        const uint32_t w = (uint32_t)v;
+        memcpy(p, &w, sizeof(w));
+    }
     else {
         const uint16_t w = (uint16_t)v;
         memcpy(p, &w, sizeof(w));
@@ -584,9 +849,10 @@ void
 rb_iseq_builder_finish(struct rb_iseq_builder *b, const rb_iseq_t *iseq)
 {
     const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    char *block = rb_iseq_heap_alloc(b->prefix_size + b->code_size);
+    char *block = rb_segment_alloc(ISEQ_SEGMENT_MEMO, b->prefix_size);
     memset(block, 0, b->prefix_size);
-    rb_code_t *code = (rb_code_t *)block + b->prefix_size;
+    rb_code_t *code = rb_segment_alloc(ISEQ_SEGMENT_CODE, b->code_size);
+    b->memo_index = (uint64_t)(block - rb_vm_memo_base) / sizeof(VALUE);
 
     for (unsigned int i = 0; i < b->insn_count; i++) {
         const struct builder_insn *insn = &b->insns[i];
@@ -616,5 +882,5 @@ rb_iseq_builder_finish(struct rb_iseq_builder *b, const rb_iseq_t *iseq)
 
     const struct block_layout l = block_layout(body, b->pools[ISEQ_LITERAL_RAW].size,
                                                b->pools[ISEQ_LITERAL_OBJECT].size);
-    block_publish(iseq, block, &l, b->pools[ISEQ_LITERAL_RAW].size, b->pools[ISEQ_LITERAL_OBJECT].size);
+    block_publish(iseq, block, &l, b->pools[ISEQ_LITERAL_RAW].size, b->pools[ISEQ_LITERAL_OBJECT].size, code);
 }

@@ -103,9 +103,42 @@ rb_iseq_insn_at(const rb_code_t *pc)
  * depends on whether any of them is escaped. */
 void rb_iseq_insn_write(rb_code_t *pc, int insn);
 
-/* Widths of the two operand classes, and what an escape adds. */
+/* Three process wide segments.  Each grows as a chain of blocks, which never
+ * move, and every block starts with a header giving its size:
+ *
+ *   code   the instructions of every iseq, end to end, and nothing else
+ *   memo   literals, call data and inline caches, addressed by slot index
+ *   debug  line info, which RUBY_STRIP_DEBUG=1 leaves out
+ */
+enum rb_segment_kind {
+    ISEQ_SEGMENT_CODE,
+    ISEQ_SEGMENT_MEMO,
+    ISEQ_SEGMENT_DEBUG,
+    ISEQ_SEGMENT_COUNT
+};
+struct rb_segment_header {
+    uint32_t magic;
+    uint32_t kind;                   /* enum rb_segment_kind */
+    size_t size;                     /* of the whole block, this header included */
+    size_t used;                     /* bytes handed out so far, header included */
+    struct rb_segment_header *next;  /* the block before this one */
+};
+/* Memo operands count 8 byte slots from here.  All memo blocks are mapped within
+ * reach of them. */
+extern char *rb_vm_memo_base;
+extern bool rb_vm_strip_debug;
+void *rb_segment_alloc(enum rb_segment_kind kind, size_t size);
+void rb_segment_free(enum rb_segment_kind kind, void *ptr, size_t size);
+bool rb_segment_has_p(enum rb_segment_kind kind, const void *ptr);
+/* Add delta memo slots to every memo operand of the instruction. */
+void rb_iseq_code_relocate(rb_code_t *pc, int insn, int64_t delta);
+/* The memo slot binaries count the iseq's operands from. */
+int64_t rb_iseq_memo_index(const struct rb_iseq_constant_body *body);
+
+/* Widths of the operand classes, and what an escape adds. */
 #define ISEQ_NUM_WIDTH 1u
 #define ISEQ_WORD_WIDTH 2u
+#define ISEQ_SLOT_WIDTH 4u /* memo operands, never escaped */
 #define ISEQ_ESCAPE_WIDTH 8u
 
 /* Keeps the test for an escape a branch.  As a conditional select, the next PC
@@ -222,7 +255,8 @@ rb_code_word_narrow(const rb_code_t **ptr)
 static inline unsigned int
 rb_code_operand_len(const rb_code_t *p, unsigned int width)
 {
-    bool escaped = p[0] == UINT8_MAX && (width == ISEQ_NUM_WIDTH || p[1] == UINT8_MAX);
+    bool escaped = width != ISEQ_SLOT_WIDTH &&
+        p[0] == UINT8_MAX && (width == ISEQ_NUM_WIDTH || p[1] == UINT8_MAX);
     return escaped ? width + ISEQ_ESCAPE_WIDTH : width;
 }
 
@@ -249,13 +283,21 @@ rb_code_sint(const rb_code_t **ptr)
     }
 }
 
+static ALWAYS_INLINE(uint32_t rb_code_slot(const rb_code_t **ptr));
+static inline uint32_t
+rb_code_slot(const rb_code_t **ptr)
+{
+    uint32_t v;
+    ISEQ_LOAD(v, *ptr);
+    *ptr += ISEQ_SLOT_WIDTH;
+    return v;
+}
+
 static ALWAYS_INLINE(void *rb_code_ref(const rb_code_t **ptr));
 static inline void *
 rb_code_ref(const rb_code_t **ptr)
 {
-    const rb_code_t *at = *ptr;
-    uint64_t distance = rb_code_word(ptr);
-    return (void *)(at - distance);
+    return rb_vm_memo_base + (size_t)rb_code_slot(ptr) * sizeof(VALUE);
 }
 
 static ALWAYS_INLINE(VALUE rb_code_literal(const rb_code_t **ptr));
@@ -269,11 +311,9 @@ static ALWAYS_INLINE(VALUE rb_code_value(const rb_code_t **ptr));
 static inline VALUE
 rb_code_value(const rb_code_t **ptr)
 {
-    const rb_code_t *at = *ptr;
-    uint64_t v = rb_code_word(ptr);
-    /* Inline values are never escaped, so the low 16 bits hold all of them. */
-    if (v & 1) return (VALUE)(SIGNED_VALUE)((int16_t)v >> 1);
-    return *(const VALUE *)(at - (v >> 1));
+    uint32_t v = rb_code_slot(ptr);
+    if (v & 1) return (VALUE)(SIGNED_VALUE)((int32_t)v >> 1);
+    return *(const VALUE *)(rb_vm_memo_base + (size_t)(v >> 1) * sizeof(VALUE));
 }
 
 static ALWAYS_INLINE(int64_t rb_code_sint_narrow(const rb_code_t **ptr));
@@ -283,32 +323,9 @@ rb_code_sint_narrow(const rb_code_t **ptr)
     return (int16_t)rb_code_word_narrow(ptr);
 }
 
-static ALWAYS_INLINE(void *rb_code_ref_narrow(const rb_code_t **ptr));
-static inline void *
-rb_code_ref_narrow(const rb_code_t **ptr)
-{
-    const rb_code_t *at = *ptr;
-    uint64_t distance = rb_code_word_narrow(ptr);
-    return (void *)(at - distance);
-}
-
-static ALWAYS_INLINE(VALUE rb_code_literal_narrow(const rb_code_t **ptr));
-static inline VALUE
-rb_code_literal_narrow(const rb_code_t **ptr)
-{
-    return *(const VALUE *)rb_code_ref_narrow(ptr);
-}
-
-static ALWAYS_INLINE(VALUE rb_code_value_narrow(const rb_code_t **ptr));
-static inline VALUE
-rb_code_value_narrow(const rb_code_t **ptr)
-{
-    const rb_code_t *at = *ptr;
-    uint64_t v = rb_code_word_narrow(ptr);
-    /* Inline values are never escaped, so the low 16 bits hold all of them. */
-    if (v & 1) return (VALUE)(SIGNED_VALUE)((int16_t)v >> 1);
-    return *(const VALUE *)(at - (v >> 1));
-}
+#define rb_code_ref_narrow(ptr) rb_code_ref(ptr)
+#define rb_code_literal_narrow(ptr) rb_code_literal(ptr)
+#define rb_code_value_narrow(ptr) rb_code_value(ptr)
 
 /* Length in bytes of the instruction at pc. */
 unsigned int rb_iseq_insn_bytesize(const rb_code_t *pc);

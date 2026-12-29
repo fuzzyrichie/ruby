@@ -449,7 +449,7 @@ static inline void
 vm_check_stack_overflow(const rb_control_frame_t *cfp, const struct rb_iseq_constant_body *body, const VALUE *argv)
 {
     CHECK_VM_STACK_OVERFLOW0(RUBY_VM_NEXT_CONTROL_FRAME(cfp), argv,
-                             body->local_table_size + body->stack_max);
+                             body->local_table_size + rb_iseq_stack_max(body));
 }
 
 void
@@ -3372,7 +3372,7 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
             if (vm_call_iseq_optimizable_p(ci, cc)) {
                 if ((ISEQ_BODY(iseq)->builtin_attrs & BUILTIN_ATTR_SINGLE_NOARG_LEAF) && ruby_vm_c_events_enabled == 0) {
                     VM_ASSERT(ISEQ_BODY(iseq)->builtin_attrs & BUILTIN_ATTR_LEAF);
-                    vm_cc_bf_set(cc, (void *)rb_iseq_operand(ISEQ_BODY(iseq)->iseq_encoded, 0));
+                    vm_cc_bf_set(cc, (void *)rb_iseq_operand(ISEQ_BODY(iseq)->iseq_encoded + rb_iseq_insn_bytesize(ISEQ_BODY(iseq)->iseq_encoded), 0));
                     rbimpl_atomic_ptr_store((volatile void **)&cc->call_,
                                             (void *)(uintptr_t)vm_call_single_noarg_leaf_builtin,
                                             RBIMPL_ATOMIC_RELEASE);
@@ -3641,7 +3641,7 @@ vm_call_iseq_setup_normal(rb_execution_context_t *ec, rb_control_frame_t *cfp, s
                   calling->block_handler, (VALUE)me,
                   body->iseq_encoded + opt_pc, sp,
                   local_size - param_size,
-                  body->stack_max);
+                  rb_iseq_stack_max(body));
     return Qundef;
 }
 
@@ -3694,7 +3694,7 @@ vm_call_iseq_setup_tailcall(rb_execution_context_t *ec, rb_control_frame_t *cfp,
                   calling->recv, calling->block_handler, (VALUE)me,
                   body->iseq_encoded + opt_pc, sp,
                   local_size - param_size,
-                  body->stack_max);
+                  rb_iseq_stack_max(body));
 
     cfp->sp = sp_orig;
 
@@ -4362,7 +4362,7 @@ vm_call_iseq_bmethod(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct
                   ISEQ_BODY(iseq)->iseq_encoded + opt_pc,
                   argv + arg_size,
                   ISEQ_BODY(iseq)->local_table_size - arg_size,
-                  ISEQ_BODY(iseq)->stack_max);
+                  rb_iseq_stack_max(ISEQ_BODY(iseq)));
 
     return Qundef;
 }
@@ -5670,7 +5670,7 @@ vm_yield_with_symbol(rb_execution_context_t *ec,  VALUE symbol, int argc, const 
                   ruby_cfp->self, VM_GUARDED_PREV_EP(ruby_cfp->ep),
                   Qfalse, /* cref or me */
                   ISEQ_BODY(iseq)->iseq_encoded, reg_cfp->sp,
-                  ISEQ_BODY(iseq)->local_table_size, ISEQ_BODY(iseq)->stack_max);
+                  ISEQ_BODY(iseq)->local_table_size, rb_iseq_stack_max(ISEQ_BODY(iseq)));
 
     /*
      * The pushed frame is finished (owned by no vm_exec loop), so catch the
@@ -5823,7 +5823,7 @@ vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *r
                   VM_GUARDED_PREV_EP(captured->ep), (VALUE)cref,
                   ISEQ_BODY(iseq)->iseq_encoded + opt_pc,
                   rsp + arg_size,
-                  ISEQ_BODY(iseq)->local_table_size - arg_size, ISEQ_BODY(iseq)->stack_max);
+                  ISEQ_BODY(iseq)->local_table_size - arg_size, rb_iseq_stack_max(ISEQ_BODY(iseq)));
 
     return Qundef;
 }

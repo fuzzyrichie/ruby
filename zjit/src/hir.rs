@@ -3299,18 +3299,20 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
 
     // Exactly two instructions: each is at least an opcode long, and at most
     // an opcode and one unescaped operand.
-    let iseq_size = unsafe { get_iseq_encoded_size(iseq) };
+    // Offsets are from the start of the code; `body` is where the `enter` header ends.
+    let body = unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, 0)) };
+    let iseq_size = unsafe { get_iseq_encoded_size(iseq) } - body;
     if iseq_size > 16 {
         return None;
     }
 
     // Get the first two instructions
-    let first_len = unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, 0)) };
+    let first_len = unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, body)) };
     if first_len >= iseq_size {
         return None;
     }
-    let first_insn = iseq_opcode_at_idx(iseq, 0);
-    let second_insn = iseq_opcode_at_idx(iseq, first_len);
+    let first_insn = iseq_opcode_at_idx(iseq, body);
+    let second_insn = iseq_opcode_at_idx(iseq, body + first_len);
 
     // Extract the return value if known
     if second_insn != YARVINSN_leave {
@@ -3318,7 +3320,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
     }
     // Make sure the leave is the final instruction. Otherwise this is a
     // non-trivial ISEQ that should go through the general inliner.
-    if first_len + unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, first_len)) } != iseq_size {
+    if first_len + unsafe { rb_jit_insn_len_at(rb_iseq_pc_at_idx(iseq, body + first_len)) } != iseq_size {
         return None;
     }
     match first_insn {
@@ -3337,7 +3339,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
                 return None;
             }
 
-            let ep_offset = get_arg(unsafe { rb_iseq_pc_at_idx(iseq, 0) }, 0).as_u32();
+            let ep_offset = get_arg(unsafe { rb_iseq_pc_at_idx(iseq, body) }, 0).as_u32();
             let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
 
             // Only inline if the local is a parameter (not a method-defined local) as we are indexing args.
@@ -3355,13 +3357,13 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
             None
         }
         YARVINSN_putnil => Some(IseqReturn::Value(Qnil)),
-        YARVINSN_putobject => Some(IseqReturn::Value(get_arg(unsafe { rb_iseq_pc_at_idx(iseq, 0) }, 0))),
+        YARVINSN_putobject => Some(IseqReturn::Value(get_arg(unsafe { rb_iseq_pc_at_idx(iseq, body) }, 0))),
         YARVINSN_putobject_INT2FIX_0_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(0))),
         YARVINSN_putobject_INT2FIX_1_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(1))),
         // We don't support invokeblock for now. Such ISEQs are likely not used by blocks anyway.
         YARVINSN_putself if captured_opnd.is_none() => Some(IseqReturn::Receiver),
         YARVINSN_opt_invokebuiltin_delegate_leave => {
-            let pc = unsafe { rb_iseq_pc_at_idx(iseq, 0) };
+            let pc = unsafe { rb_iseq_pc_at_idx(iseq, body) };
             let bf: *const rb_builtin_function = get_arg(pc, 0).as_ptr();
             let argc = unsafe { (*bf).argc } as usize;
             if argc != 0 { return None; }
@@ -10476,6 +10478,12 @@ fn add_iseq_to_hir(
             let pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
             state.pc = pc;
             let exit_state = state.clone();
+
+            // The `enter` header does nothing, so leave no trace of it in the HIR
+            if unsafe { rb_iseq_opcode_at_pc(iseq, pc) } as u32 == YARVINSN_enter {
+                insn_idx += unsafe { rb_jit_insn_len_at(pc) };
+                continue;
+            }
 
             let add_line_numbers = get_option!(dump_hir_map);
             if add_line_numbers {

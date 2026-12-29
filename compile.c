@@ -2727,6 +2727,21 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
 
     if (stack_max < 0) return COMPILE_NG;
 
+    /* The header instruction goes before everything, labels included, so that
+     * only entering at the start runs it. */
+    {
+        int line = 0, node_id = -1;
+        for (list = FIRST_ELEMENT(anchor); list; list = list->next) {
+            if (IS_INSN(list)) {
+                line = ((INSN *)list)->insn_info.line_no;
+                node_id = ((INSN *)list)->insn_info.node_id;
+                break;
+            }
+        }
+        INSN *enter = new_insn_body(iseq, line, node_id, BIN(enter), 2, Qnil, UINT2NUM(stack_max));
+        ELEM_INSERT_NEXT(&anchor->anchor, &enter->link);
+    }
+
     /* Number the instructions; label positions are instruction indexes until
      * the code is laid out. */
     insn_num = operand_num = 0;
@@ -2929,6 +2944,9 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                             rb_iseq_builder_literal(builder, ISEQ_LITERAL_RAW, (uintptr_t)id, (VALUE)id);
                             break;
                         }
+                      case TS_JITCELL: /* a slot of its own, which starts out empty */
+                          rb_iseq_builder_literal(builder, ISEQ_LITERAL_RAW, UINTPTR_MAX, 0);
+                          break;
                       case TS_FUNCPTR:
                       case TS_BUILTIN:
                         rb_iseq_builder_literal(builder, ISEQ_LITERAL_RAW, operands[j], operands[j]);
@@ -3066,7 +3084,6 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     ALLOCV_END(cd_map_buf);
     ALLOCV_END(cd_cis_buf);
 
-    body->stack_max = stack_max;
 
     rb_iseq_insn_info_setup(body, insns_info, positions, insns_info_index, node_ids, node_ids_size);
     ALLOCV_END(node_ids_buf);
@@ -12154,6 +12171,9 @@ insn_data_to_s_detail(INSN *iobj)
               case TS_CDHASH:	/* case/when condition cache */
                 rb_str_cat2(str, "<ch>");
                 break;
+              case TS_JITCELL:
+                rb_str_cat2(str, "<jit>");
+                break;
               case TS_FUNCPTR:
                 {
                     void *func = (void *)OPERAND_AT(iobj, j);
@@ -12744,7 +12764,7 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
 {
 #define SYM(s) ID2SYM(rb_intern_const(#s))
     int i, len;
-    unsigned int arg_size, stack_max;
+    unsigned int arg_size;
     ID *tbl;
     struct st_table *labels_table = st_init_numtable();
     VALUE labels_wrapper = TypedData_Wrap_Struct(0, &labels_wrapper_type, labels_table);
@@ -12792,7 +12812,6 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
 #define INT_PARAM(F) F = (int_param(&x, misc, SYM(F)) ? (unsigned int)x : 0)
         int x;
         INT_PARAM(arg_size);
-        INT_PARAM(stack_max);
 #undef INT_PARAM
     }
 
@@ -12858,7 +12877,6 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
     iseq_build_from_ary_body(iseq, anchor, body, node_ids, labels_wrapper);
 
     param->size = arg_size;
-    ISEQ_BODY(iseq)->stack_max = stack_max;
 }
 
 /* for parser */
@@ -12919,7 +12937,7 @@ typedef uint32_t ibf_offset_t;
 
 #define IBF_MAJOR_VERSION ISEQ_MAJOR_VERSION
 #ifdef RUBY_DEVEL
-#define IBF_DEVEL_VERSION 33
+#define IBF_DEVEL_VERSION 35
 #define IBF_MINOR_VERSION (ISEQ_MINOR_VERSION * 10000 + IBF_DEVEL_VERSION)
 #else
 #define IBF_MINOR_VERSION ISEQ_MINOR_VERSION
@@ -13437,6 +13455,7 @@ ibf_dump_insn_header(struct ibf_dump *dump, const rb_iseq_t *iseq, unsigned int 
  */
 enum ibf_literal_kind {
     IBF_LITERAL_ID,
+    IBF_LITERAL_JITCELL,
     IBF_LITERAL_BUILTIN,
     IBF_LITERAL_OBJECT,
     IBF_LITERAL_CDHASH,
@@ -13470,6 +13489,7 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
             enum ibf_literal_kind kind;
             switch (types[op_index]) {
               case TS_ID: kind = IBF_LITERAL_ID; break;
+              case TS_JITCELL: kind = IBF_LITERAL_JITCELL; break;
               case TS_BUILTIN: kind = IBF_LITERAL_BUILTIN; break;
               case TS_VALUE: kind = IBF_LITERAL_OBJECT; break;
               case TS_CDHASH: kind = IBF_LITERAL_CDHASH; break;
@@ -13485,6 +13505,8 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
             if (kinds[index] != IBF_LITERAL_CDHASH) kinds[index] = (uint8_t)kind;
         }
 
+        /* binaries count memo slots from the iseq's first one */
+        rb_iseq_code_relocate(code + code_index, insn, -rb_iseq_memo_index(body));
         memset(code + code_index, 0, ISEQ_OPCODE_WIDTH);
         code_index += rb_iseq_insn_bytesize_as(pc, insn);
     }
@@ -13502,6 +13524,8 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
         switch (kind) {
           case IBF_LITERAL_ID:
             ibf_dump_write_small_value(dump, ibf_dump_id(dump, (ID)value));
+            break;
+          case IBF_LITERAL_JITCELL:
             break;
           case IBF_LITERAL_BUILTIN:
             ibf_dump_builtin(dump, (const struct rb_builtin_function *)value);
@@ -13642,6 +13666,9 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
           case IBF_LITERAL_ID:
             slots[i] = (VALUE)ibf_load_id(load, (ID)ibf_load_small_value(load, &reading_pos));
             break;
+          case IBF_LITERAL_JITCELL:
+            slots[i] = 0;
+            break;
           case IBF_LITERAL_BUILTIN:
             slots[i] = (VALUE)ibf_load_builtin(load, &reading_pos);
             break;
@@ -13685,6 +13712,7 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
         rb_code_t *pc = load_body->iseq_encoded + pos;
         const VALUE insn = ibf_load_insn_header(load, &reading_pos, pos, &insns_info);
         if (insn >= VM_BARE_INSTRUCTION_SIZE) rb_raise(rb_eRuntimeError, "invalid instruction");
+        rb_iseq_code_relocate(pc, (int)insn, rb_iseq_memo_index(load_body));
         rb_iseq_insn_write(pc, (int)insn);
         if (insn == BIN(setinstancevariable)) {
             const struct iseq_inline_iv_cache_entry *ivc =
@@ -14172,7 +14200,6 @@ ibf_dump_iseq_each(struct ibf_dump *dump, const rb_iseq_t *iseq)
     ibf_dump_header_optional(&header, iseq_body_ic_size(body));
     ibf_dump_header_optional(&header, iseq_body_ic_size(body) ? IBF_BODY_OFFSET(ic_entries_offset) : 0);
     ibf_dump_header_optional(&header, iseq_body_ci_size(body));
-    ibf_dump_header_field(&header, body->stack_max);
     ibf_dump_header_optional(&header, body->builtin_attrs);
     ibf_dump_header_field(&header, body->prism ? 1 : 0);
     ibf_dump_header_write(dump, &header);
@@ -14286,7 +14313,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const ibf_offset_t ic_entries_offset = (ibf_offset_t)IBF_BODY_OFFSET(ibf_load_header_optional(load, &reading_pos, &present));
 
     const unsigned int ci_size = (unsigned int)ibf_load_header_optional(load, &reading_pos, &present);
-    const unsigned int stack_max = (unsigned int)ibf_load_small_value(load, &reading_pos);
     const unsigned int builtin_attrs = (unsigned int)ibf_load_header_optional(load, &reading_pos, &present);
     const bool prism = (bool)ibf_load_small_value(load, &reading_pos);
 
@@ -14349,7 +14375,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
 #undef IBF_BODY_OFFSET
 
     load_body->type = type;
-    load_body->stack_max = stack_max;
     struct rb_iseq_parameters param = {0};
     param.flags.has_lead = (param_flags >> 0) & 1;
     param.flags.has_opt = (param_flags >> 1) & 1;

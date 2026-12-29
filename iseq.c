@@ -234,6 +234,21 @@ iseq_part_free(const struct rb_iseq_constant_body *body, const void *part)
     }
 }
 
+/* Line info is in body's own allocations until rb_iseq_compact() moves it to the
+ * debug segment, with its size before it. */
+static void
+iseq_insns_info_free(const struct rb_iseq_constant_body *body)
+{
+    uint8_t *info = rb_iseq_insns_info(body);
+    if (info && rb_segment_has_p(ISEQ_SEGMENT_DEBUG, info)) {
+        size_t *piece = (size_t *)info - 1;
+        rb_segment_free(ISEQ_SEGMENT_DEBUG, piece, *piece);
+    }
+    else {
+        iseq_part_free(body, info);
+    }
+}
+
 /* What an allocation of body takes beyond body's block. */
 static size_t
 iseq_part_memsize(const struct rb_iseq_constant_body *body, const void *part)
@@ -294,10 +309,12 @@ rb_iseq_free(const rb_iseq_t *iseq)
 #endif
         iseq_part_free(body, rb_iseq_catch_table(body));
         if (body->iseq_encoded) {
-            /* also the literals, call data and inline caches */
-            iseq_part_free(body, rb_iseq_code_block(body));
+            /* the literals, call data and inline caches */
+            char *memo = rb_iseq_code_block(body);
+            rb_segment_free(ISEQ_SEGMENT_MEMO, memo, (char *)body->memo_end - memo);
+            rb_segment_free(ISEQ_SEGMENT_CODE, body->iseq_encoded, iseq_body_iseq_size(body));
         }
-        iseq_part_free(body, rb_iseq_insns_info(body));
+        iseq_insns_info_free(body);
         insn_info_stale();
         rb_iseq_heap_free(body->variable);
 
@@ -783,8 +800,17 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
     if (ISEQ_EXECUTABLE_P(iseq) && body) {
         size += rb_iseq_heap_memsize(body);
         size += rb_iseq_heap_memsize(body->variable);
-        if (body->iseq_encoded) size += iseq_part_memsize(body, rb_iseq_code_block(body));
-        size += iseq_part_memsize(body, rb_iseq_insns_info(body));
+        if (body->iseq_encoded) {
+            size += (char *)body->memo_end - (char *)rb_iseq_code_block(body);
+            size += iseq_body_iseq_size(body);
+        }
+        const uint8_t *info = rb_iseq_insns_info(body);
+        if (info && rb_segment_has_p(ISEQ_SEGMENT_DEBUG, info)) {
+            size += ((const size_t *)info)[-1];
+        }
+        else {
+            size += iseq_part_memsize(body, info);
+        }
         size += iseq_part_memsize(body, iseq_local_table_base(body));
         size += iseq_part_memsize(body, rb_iseq_catch_table(body));
         if (iseq_param_ext_p(body)) size += iseq_part_memsize(body, iseq_param_ext(body));
@@ -987,30 +1013,17 @@ void
 rb_iseq_compact(rb_iseq_t *iseq)
 {
     struct rb_iseq_constant_body *const old = ISEQ_BODY(iseq);
-    enum { PART_BODY, PART_CODE, PART_INSNS_INFO, PART_LOCAL_TABLE, PART_PARAM, PART_CATCH_TABLE, PARTS };
+    enum { PART_BODY, PART_LOCAL_TABLE, PART_PARAM, PART_CATCH_TABLE, PARTS };
     const void *from[PARTS];
     size_t size[PARTS], offset[PARTS], total = 0;
 
     from[PART_BODY] = old;
-    from[PART_CODE] = old->iseq_encoded ? rb_iseq_code_block(old) : NULL;
-    from[PART_INSNS_INFO] = rb_iseq_insns_info(old);
     from[PART_LOCAL_TABLE] = iseq_local_table_base(old);
     from[PART_PARAM] = iseq_param_ext_p(old) ? iseq_param_ext(old) : NULL;
     from[PART_CATCH_TABLE] = rb_iseq_catch_table(old);
 
-    /* With the line info right after the code, its position can be worked out,
-     * and the body can do without the pointer. */
-    const bool info_inline = from[PART_CODE] && from[PART_INSNS_INFO];
-
     for (int i = 0; i < PARTS; i++) {
         size[i] = rb_iseq_heap_usable_size(from[i]);
-        if (info_inline && i == PART_BODY) {
-            size[i] = rb_iseq_constant_body_size(old->has_parent);
-        }
-        else if (info_inline && i == PART_CODE) {
-            /* exactly, leaving out any slack the allocation had */
-            size[i] = (const char *)old->iseq_encoded + iseq_body_iseq_size(old) - (const char *)from[i];
-        }
         offset[i] = total;
         total += roomof(size[i], 8) * 8;
     }
@@ -1024,15 +1037,18 @@ rb_iseq_compact(rb_iseq_t *iseq)
     }
 
     struct rb_iseq_constant_body *const body = to[PART_BODY];
-    if (from[PART_CODE]) {
-        body->iseq_encoded = old->iseq_encoded + ((char *)to[PART_CODE] - (const char *)from[PART_CODE]);
-    }
-    if (info_inline) {
-        body->info_inline = true;
-        RUBY_ASSERT(rb_iseq_insns_info(body) == to[PART_INSNS_INFO]);
-    }
-    else if (from[PART_INSNS_INFO]) {
-        rb_iseq_insns_info_set(body, to[PART_INSNS_INFO]);
+    uint8_t *const info = rb_iseq_insns_info(old);
+    if (info) {
+        uint8_t *moved = NULL;
+        if (!rb_vm_strip_debug) {
+            const size_t bytes = rb_iseq_heap_usable_size(info);
+            const size_t piece_size = sizeof(size_t) + roomof(bytes, 8) * 8;
+            size_t *piece = rb_segment_alloc(ISEQ_SEGMENT_DEBUG, piece_size);
+            piece[0] = piece_size;
+            moved = (uint8_t *)(piece + 1);
+            memcpy(moved, info, bytes);
+        }
+        rb_iseq_insns_info_set(body, moved);
     }
     if (from[PART_LOCAL_TABLE]) {
         body->local_table = (const ID *)((char *)to[PART_LOCAL_TABLE] + iseq_local_table_prefix(body->local_table_size));
@@ -1041,6 +1057,7 @@ rb_iseq_compact(rb_iseq_t *iseq)
     if (body->has_catch_table) rb_iseq_catch_table_set(body, to[PART_CATCH_TABLE]);
 
     ISEQ_BODY(iseq) = body;
+    rb_iseq_heap_free(info);
     rb_iseq_heap_free_many(from, PARTS);
     insn_info_stale();
 }
@@ -1480,7 +1497,7 @@ rb_iseq_location_store(struct rb_iseq_constant_body *body, int node_id, const rb
     uint8_t *info = rb_iseq_heap_alloc(len + 1);
     insn_info_write_location(info, first_lineno, node_id, code_location);
     info[len] = 0; /* no entries */
-    iseq_part_free(body, rb_iseq_insns_info(body));
+    iseq_insns_info_free(body);
     insn_info_stale();
     rb_iseq_insns_info_set(body, info);
 }
@@ -1800,7 +1817,7 @@ rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_in
     memcpy(info + head_size, scratch, body_size);
     if (tmpbuf) ALLOCV_END(tmpbuf);
 
-    iseq_part_free(body, rb_iseq_insns_info(body));
+    iseq_insns_info_free(body);
     insn_info_stale();
     rb_iseq_insns_info_set(body, info);
 }
@@ -3678,6 +3695,10 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
         ret = rb_str_new2("<cdhash>");
         break;
 
+      case TS_JITCELL:
+        ret = rb_str_new2("<jit>");
+        break;
+
       case TS_FUNCPTR:
         {
 #ifdef HAVE_DLADDR
@@ -4637,6 +4658,9 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                     rb_ary_push(ary, val);
                 }
                 break;
+              case TS_JITCELL:
+                rb_ary_push(ary, Qnil);
+                break;
               case TS_FUNCPTR:
                 {
 #if SIZEOF_VALUE <= SIZEOF_LONG
@@ -4708,7 +4732,10 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
 
         struct iseq_insn_info_entry info = iseq_insn_info_at(iseq, pos);
         VM_ASSERT(node_id_reader.remaining);
-        rb_ary_push(node_ids, INT2FIX(rb_iseq_node_id_next(&node_id_reader)));
+        const int node_id = rb_iseq_node_id_next(&node_id_reader);
+        /* loading adds the header instruction again */
+        if (RARRAY_AREF(ary, 0) == ID2SYM(rb_intern("enter"))) continue;
+        rb_ary_push(node_ids, INT2FIX(node_id));
 
         if (first_insn_info || info.line_no != prev_info.line_no || info.events != prev_info.events) {
             int line = info.line_no;
@@ -4740,7 +4767,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
 
     rb_hash_aset(misc, ID2SYM(rb_intern("arg_size")), INT2FIX(iseq_param_size(iseq_body)));
     rb_hash_aset(misc, ID2SYM(rb_intern("local_size")), INT2FIX(iseq_body->local_table_size));
-    rb_hash_aset(misc, ID2SYM(rb_intern("stack_max")), INT2FIX(iseq_body->stack_max));
+    rb_hash_aset(misc, ID2SYM(rb_intern("stack_max")), INT2FIX(rb_iseq_stack_max(iseq_body)));
     rb_hash_aset(misc, ID2SYM(rb_intern("node_id")), INT2FIX(rb_iseq_body_node_id(iseq_body)));
     rb_hash_aset(misc, ID2SYM(rb_intern("source_hash")), ISEQ_SOURCE_HASH(iseq_body) ? ULL2NUM(ISEQ_SOURCE_HASH(iseq_body)) : Qnil);
     rb_hash_aset(misc, ID2SYM(rb_intern("code_location")),

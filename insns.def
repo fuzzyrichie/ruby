@@ -57,6 +57,19 @@
  */
 
 /* nop */
+/* The first instruction of every iseq, and where its callers look for what they
+ * need to call it: the slot holding its JIT code, and how deep its value stack
+ * gets.  Entries for optional parameters skip it, so it does nothing. */
+DEFINE_INSN
+enter
+(JIT_CELL jit_cell, rb_num_t stack_max)
+()
+()
+{
+    (void)jit_cell;
+    (void)stack_max;
+}
+
 DEFINE_INSN
 nop
 ()
@@ -824,7 +837,7 @@ defineclass
                   (VALUE)cref,
                   ISEQ_BODY(class_iseq)->iseq_encoded, GET_SP(),
                   ISEQ_BODY(class_iseq)->local_table_size,
-                  ISEQ_BODY(class_iseq)->stack_max);
+                  rb_iseq_stack_max(ISEQ_BODY(class_iseq)));
     RESTORE_REGS();
     NEXT_INSN();
 }

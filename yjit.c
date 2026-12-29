@@ -217,13 +217,14 @@ ID rb_get_symbol_id(VALUE namep);
 static bool
 invokebuiltin_delegate_leave_p(const rb_iseq_t *iseq)
 {
-    const rb_code_t *pc = ISEQ_BODY(iseq)->iseq_encoded;
+    const rb_code_t *const header = ISEQ_BODY(iseq)->iseq_encoded;
+    const rb_code_t *pc = header + rb_iseq_insn_bytesize(header);
     const int insn1 = rb_iseq_insn_at(pc);
     if (insn1 != BIN(opt_invokebuiltin_delegate) && insn1 != BIN(opt_invokebuiltin_delegate_leave)) {
         return false;
     }
     const unsigned int len1 = rb_iseq_insn_bytesize(pc);
-    const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
+    const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq)) - (unsigned int)(pc - header);
     return len1 < size && rb_iseq_insn_at(pc + len1) == BIN(leave) &&
         len1 + rb_iseq_insn_bytesize(pc + len1) == size;
 }
@@ -233,7 +234,8 @@ const struct rb_builtin_function *
 rb_yjit_builtin_function(const rb_iseq_t *iseq)
 {
     if (invokebuiltin_delegate_leave_p(iseq)) {
-        return (const struct rb_builtin_function *)rb_iseq_operand(ISEQ_BODY(iseq)->iseq_encoded, 0);
+        const rb_code_t *const header = ISEQ_BODY(iseq)->iseq_encoded;
+        return (const struct rb_builtin_function *)rb_iseq_operand(header + rb_iseq_insn_bytesize(header), 0);
     }
     else {
         return NULL;
@@ -374,7 +376,7 @@ rb_yjit_compile_iseq(const rb_iseq_t *iseq, rb_execution_context_t *ec, bool jit
             rb_iseq_jit_data_must(iseq)->jit_exception = (rb_jit_func_t)code_ptr;
         }
         else {
-            ISEQ_BODY(iseq)->jit_entry = (rb_jit_func_t)code_ptr;
+            *rb_iseq_jit_cell(ISEQ_BODY(iseq)) = (rb_jit_func_t)code_ptr;
         }
     }
 }
