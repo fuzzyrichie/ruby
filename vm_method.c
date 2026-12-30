@@ -3483,6 +3483,7 @@ rb_mod_ruby2_keywords(int argc, VALUE *argv, VALUE module)
                         !flags.has_kw &&
                         !flags.has_kwrest) {
                     iseq_param_flags_ptr(ISEQ_BODY(me->def->body.iseq.iseqptr))->ruby2_keywords = true;
+                    rb_iseq_shape_sync(ISEQ_BODY(me->def->body.iseq.iseqptr));
                     rb_clear_method_cache(module, name);
                 }
                 else {
@@ -3505,6 +3506,7 @@ rb_mod_ruby2_keywords(int argc, VALUE *argv, VALUE module)
                             !flags.has_kw &&
                             !flags.has_kwrest) {
                         iseq_param_flags_ptr(ISEQ_BODY(iseq))->ruby2_keywords = true;
+                        rb_iseq_shape_sync(ISEQ_BODY(iseq));
                         rb_clear_method_cache(module, name);
                     }
                     else {

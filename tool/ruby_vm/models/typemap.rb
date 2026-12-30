@@ -12,6 +12,7 @@
 RubyVM::Typemap = {
   "..."            => %w[. TS_VARIABLE],
   "CALL_DATA"      => %w[C TS_CALLDATA],
+  "CALL_SHAPE"     => %w[Q TS_SHAPE],
   "CDHASH"         => %w[H TS_CDHASH],
   "IC"             => %w[K TS_IC],
   "IVC"            => %w[A TS_IVC],
@@ -49,7 +50,7 @@ class << RubyVM::Typemap
     case type
     when 'VALUE' then
       return val
-    when 'ISEQ', 'rb_insn_func_t', 'JIT_CELL' then
+    when 'ISEQ', 'rb_insn_func_t', 'JIT_CELL', 'CALL_SHAPE' then
       return "(VALUE)(#{val})"
     when 'rb_num_t', 'lindex_t'
       "LONG2NUM(#{val})"

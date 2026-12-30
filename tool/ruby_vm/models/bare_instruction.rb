@@ -96,6 +96,7 @@ class RubyVM::BareInstruction
              when 'OFFSET' then 'rb_code_sint'
              when 'VALUE', 'ISEQ' then 'rb_code_value'
              when 'IC', 'IVC', 'ICVARC', 'CALL_DATA', 'JIT_CELL' then 'rb_code_ref'
+             when 'CALL_SHAPE' then 'rb_code_shape'
              when 'CDHASH', 'ID', 'RB_BUILTIN', 'rb_insn_func_t' then 'rb_code_literal'
              else raise "no decoder for operand type #{ope[:type]}"
              end

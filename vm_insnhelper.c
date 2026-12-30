@@ -3361,18 +3361,20 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
     VM_ASSERT((vm_ci_argc(ci), 1));
     VM_ASSERT(vm_cc_cme(cc) != NULL);
 
+    const union rb_iseq_param_word param = rb_code_param(ISEQ_BODY(iseq)->iseq_encoded);
+
     vm_check_stack_overflow(ec->cfp, ISEQ_BODY(iseq), argv);
 
-    if (UNLIKELY(!iseq_param_flags(ISEQ_BODY(iseq)).use_block &&
+    if (UNLIKELY(!iseq_param_word_flags(param).use_block &&
                  calling->block_handler != VM_BLOCK_HANDLER_NONE &&
                  !(vm_ci_flag(calling->cd->ci) & (VM_CALL_OPT_SEND | VM_CALL_SUPER)))) {
         warn_unused_block(vm_cc_cme(cc), iseq, (void *)CFP_PC(ec->cfp));
     }
 
     if (LIKELY(!(vm_ci_flag(ci) & VM_CALL_KW_SPLAT))) {
-        if (LIKELY(rb_simple_iseq_p(iseq))) {
+        if (LIKELY(simple_param_flags_p(iseq_param_word_flags(param)))) {
             rb_control_frame_t *cfp = ec->cfp;
-            int lead_num = iseq_param_lead_num(ISEQ_BODY(iseq));
+            int lead_num = iseq_param_word_lead_num(param);
             CALLER_SETUP_ARG(cfp, calling, ci, lead_num);
 
             if (calling->argc != lead_num) {
@@ -3592,8 +3594,8 @@ vm_call_iseq_setup(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct r
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
     const struct rb_iseq_constant_body *body = def_iseq_body(vm_cc_cme(cc)->def);
-    unsigned int param_size = iseq_param_size(body);
-    unsigned int local_size = body->local_table_size;
+    unsigned int param_size = iseq_param_word_size(rb_code_param(body->iseq_encoded));
+    unsigned int local_size = rb_code_local_size(body->iseq_encoded);
 
     RUBY_ASSERT(!iseq_param_flags(body).forwardable);
 

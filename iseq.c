@@ -1062,6 +1062,7 @@ rb_iseq_compact(rb_iseq_t *iseq)
     rb_iseq_heap_free(info);
     rb_iseq_heap_free_many(from, PARTS);
     insn_info_stale();
+    rb_iseq_shape_sync(ISEQ_BODY(iseq)); /* the parameters may have moved */
 }
 
 static rb_iseq_t *
@@ -1221,6 +1222,7 @@ iseq_location_setup(rb_iseq_t *iseq, VALUE name, VALUE path, VALUE realpath, int
 
     if (ISEQ_LOCAL(iseq) == iseq && rb_streql_lit(name, "initialize")) {
         iseq_param_flags_ptr(ISEQ_BODY(iseq))->use_block = true;
+        rb_iseq_shape_sync(ISEQ_BODY(iseq));
     }
 
     if (code_location) {
@@ -3701,6 +3703,10 @@ rb_insn_operand_intern(const rb_iseq_t *iseq,
         ret = rb_str_new2("<jit>");
         break;
 
+      case TS_SHAPE:
+        ret = rb_str_new2("<shape>");
+        break;
+
       case TS_FUNCPTR:
         {
 #ifdef HAVE_DLADDR
@@ -4661,6 +4667,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
                 }
                 break;
               case TS_JITCELL:
+              case TS_SHAPE:
                 rb_ary_push(ary, Qnil);
                 break;
               case TS_FUNCPTR:

@@ -64,12 +64,13 @@
  * here either: whoever jumps into it has. */
 DEFINE_INSN
 enter
-(JIT_CELL jit_cell, rb_num_t stack_max)
+(JIT_CELL jit_cell, CALL_SHAPE shape, rb_num_t stack_max)
 ()
 ()
 // attr bool leaf = false; /* raises SystemStackError */
 {
     (void)jit_cell;
+    (void)shape;
     CHECK_VM_STACK_OVERFLOW0(GET_CFP(), GET_SP(), stack_max);
 }
 

@@ -255,13 +255,23 @@ rb_code_word_narrow(const rb_code_t **ptr)
 static inline unsigned int
 rb_code_operand_len(const rb_code_t *p, unsigned int width)
 {
-    bool escaped = width != ISEQ_SLOT_WIDTH &&
+    bool escaped = width < ISEQ_SLOT_WIDTH &&
         p[0] == UINT8_MAX && (width == ISEQ_NUM_WIDTH || p[1] == UINT8_MAX);
     return escaped ? width + ISEQ_ESCAPE_WIDTH : width;
 }
 
 /* A signed two byte operand, so that decoding it is a sign extension.  All
  * ones is the escape, which makes -1 one of the values needing it. */
+/* enter's CALL_SHAPE: fixed width, filled in when the code is published */
+static ALWAYS_INLINE(const rb_code_t *rb_code_shape(const rb_code_t **ptr));
+static inline const rb_code_t *
+rb_code_shape(const rb_code_t **ptr)
+{
+    const rb_code_t *p = *ptr;
+    *ptr = p + ISEQ_SHAPE_WIDTH;
+    return p;
+}
+
 static ALWAYS_INLINE(int64_t rb_code_sint(const rb_code_t **ptr));
 static inline int64_t
 rb_code_sint(const rb_code_t **ptr)
@@ -326,6 +336,7 @@ rb_code_sint_narrow(const rb_code_t **ptr)
 #define rb_code_ref_narrow(ptr) rb_code_ref(ptr)
 #define rb_code_literal_narrow(ptr) rb_code_literal(ptr)
 #define rb_code_value_narrow(ptr) rb_code_value(ptr)
+#define rb_code_shape_narrow(ptr) rb_code_shape(ptr)
 
 /* Length in bytes of the instruction at pc. */
 unsigned int rb_iseq_insn_bytesize(const rb_code_t *pc);
@@ -384,6 +395,7 @@ size_t rb_iseq_builder_memsize(unsigned int max_insns, unsigned int max_operands
 struct rb_iseq_builder *rb_iseq_builder_init(void *memory, unsigned int max_insns, unsigned int max_operands);
 void rb_iseq_builder_insn(struct rb_iseq_builder *b, int insn);
 /* Operands of the last added instruction, in order. */
+void rb_iseq_builder_shape(struct rb_iseq_builder *b);
 void rb_iseq_builder_uint(struct rb_iseq_builder *b, uint64_t v);
 void rb_iseq_builder_offset(struct rb_iseq_builder *b, int64_t bytes);
 /* a jump to the instruction with this index, resolved by layout */

@@ -509,6 +509,14 @@ union rb_iseq_param_word {
 };
 STATIC_ASSERT(sizeof_iseq_param_word, sizeof(union rb_iseq_param_word) == sizeof(uint64_t));
 
+/* enter's second operand: the parameter word and the local table size, as they
+ * are in the body, so that a caller which has only the code can set up the
+ * frame.  See rb_iseq_shape_sync(). */
+typedef const unsigned char *CALL_SHAPE;
+#define ISEQ_SHAPE_WIDTH 12u
+/* from the start of the code: the opcode and the JIT slot come first */
+#define ISEQ_SHAPE_OFFSET (2 + sizeof(uint32_t))
+
 /* A memo slot holding the address of an iseq's JIT code, see insns.def */
 typedef VALUE *JIT_CELL;
 extern char *rb_vm_memo_base;
@@ -681,15 +689,45 @@ iseq_body_ci_size(const struct rb_iseq_constant_body *body)
      iseq_body_icvarc_size(body) * sizeof(struct iseq_inline_cvar_cache_entry))
 
 static inline bool
+iseq_param_word_ext_p(union rb_iseq_param_word param)
+{
+    return !(param.bits & 1);
+}
+
+static inline struct rb_iseq_parameters *
+iseq_param_word_ext(union rb_iseq_param_word param)
+{
+    return (struct rb_iseq_parameters *)(uintptr_t)param.bits;
+}
+
+static inline struct rb_iseq_param_flags
+iseq_param_word_flags(union rb_iseq_param_word param)
+{
+    return iseq_param_word_ext_p(param) ? iseq_param_word_ext(param)->flags : param.packed.flags;
+}
+
+static inline unsigned int
+iseq_param_word_size(union rb_iseq_param_word param)
+{
+    return iseq_param_word_ext_p(param) ? iseq_param_word_ext(param)->size : param.packed.size;
+}
+
+static inline int
+iseq_param_word_lead_num(union rb_iseq_param_word param)
+{
+    return iseq_param_word_ext_p(param) ? iseq_param_word_ext(param)->lead_num : param.packed.lead_num;
+}
+
+static inline bool
 iseq_param_ext_p(const struct rb_iseq_constant_body *body)
 {
-    return !(body->param.bits & 1);
+    return iseq_param_word_ext_p(body->param);
 }
 
 static inline struct rb_iseq_parameters *
 iseq_param_ext(const struct rb_iseq_constant_body *body)
 {
-    return (struct rb_iseq_parameters *)(uintptr_t)body->param.bits;
+    return iseq_param_word_ext(body->param);
 }
 
 static inline struct rb_iseq_param_flags *
@@ -701,19 +739,47 @@ iseq_param_flags_ptr(struct rb_iseq_constant_body *body)
 static inline struct rb_iseq_param_flags
 iseq_param_flags(const struct rb_iseq_constant_body *body)
 {
-    return iseq_param_ext_p(body) ? iseq_param_ext(body)->flags : body->param.packed.flags;
+    return iseq_param_word_flags(body->param);
 }
 
 static inline unsigned int
 iseq_param_size(const struct rb_iseq_constant_body *body)
 {
-    return iseq_param_ext_p(body) ? iseq_param_ext(body)->size : body->param.packed.size;
+    return iseq_param_word_size(body->param);
 }
 
 static inline int
 iseq_param_lead_num(const struct rb_iseq_constant_body *body)
 {
-    return iseq_param_ext_p(body) ? iseq_param_ext(body)->lead_num : body->param.packed.lead_num;
+    return iseq_param_word_lead_num(body->param);
+}
+
+static inline union rb_iseq_param_word
+rb_code_param(const unsigned char *code)
+{
+    union rb_iseq_param_word param;
+    memcpy(&param.bits, code + ISEQ_SHAPE_OFFSET, sizeof(param.bits));
+    return param;
+}
+
+static inline unsigned int
+rb_code_local_size(const unsigned char *code)
+{
+    uint32_t size;
+    memcpy(&size, code + ISEQ_SHAPE_OFFSET + sizeof(uint64_t), sizeof(size));
+    return size;
+}
+
+/* Copy the parameter word and local table size from the body into enter.  Call
+ * after changing either once the code exists. */
+static inline void
+rb_iseq_shape_sync(const struct rb_iseq_constant_body *body)
+{
+    if (!body->iseq_encoded) return;
+    unsigned char *shape = (unsigned char *)body->iseq_encoded + ISEQ_SHAPE_OFFSET;
+    const uint32_t local_size = body->local_table_size;
+    memcpy(shape, &body->param.bits, sizeof(uint64_t));
+    memcpy(shape + sizeof(uint64_t), &local_size, sizeof(local_size));
 }
 
 static inline int
@@ -894,7 +960,7 @@ rb_iseq_jit_cell(const struct rb_iseq_constant_body *body)
 static inline unsigned int
 rb_iseq_stack_max(const struct rb_iseq_constant_body *body)
 {
-    const unsigned char *p = (const unsigned char *)body->iseq_encoded + 2 + sizeof(uint32_t);
+    const unsigned char *p = (const unsigned char *)body->iseq_encoded + ISEQ_SHAPE_OFFSET + ISEQ_SHAPE_WIDTH;
     if (RB_LIKELY(*p != 0xff)) return *p;
     uint64_t v; /* escaped */
     memcpy(&v, p + 1, sizeof(v));

@@ -296,6 +296,8 @@ operand_width(char type)
         return ISEQ_NUM_WIDTH;
       case TS_OFFSET:
         return ISEQ_WORD_WIDTH;
+      case TS_SHAPE:
+        return ISEQ_SHAPE_WIDTH;
       default:
         return ISEQ_SLOT_WIDTH;
     }
@@ -418,6 +420,8 @@ rb_iseq_operand(const rb_code_t *pc, int n)
       case TS_JITCELL:
       case TS_CALLDATA:
         return (VALUE)rb_code_ref(&p);
+      case TS_SHAPE:
+        return (VALUE)rb_code_shape(&p);
       case TS_NUM:
       case TS_LINDEX:
         return (VALUE)rb_code_num(&p);
@@ -430,6 +434,7 @@ rb_iseq_operand(const rb_code_t *pc, int n)
 
 enum operand_kind {
     OPERAND_UINT,       /* v is encoded as is */
+    OPERAND_SHAPE,      /* zeros, for rb_iseq_shape_sync() */
     OPERAND_OFFSET,     /* v is a byte offset */
     OPERAND_TARGET,     /* v is an instruction index */
     OPERAND_RAW,        /* v is a raw literal slot */
@@ -565,6 +570,12 @@ builder_operand(struct rb_iseq_builder *b, enum operand_kind kind, uint64_t v)
 }
 
 void
+rb_iseq_builder_shape(struct rb_iseq_builder *b)
+{
+    builder_operand(b, OPERAND_SHAPE, 0);
+}
+
+void
 rb_iseq_builder_uint(struct rb_iseq_builder *b, uint64_t v)
 {
     builder_operand(b, OPERAND_UINT, v);
@@ -668,6 +679,7 @@ operand_encoding(const struct rb_iseq_builder *b, const struct builder_insn *ins
 #define SLOT(offset) (b->memo_index + (offset) / sizeof(VALUE))
     switch ((enum operand_kind)op->kind) {
       case OPERAND_UINT:
+      case OPERAND_SHAPE:
         return op->v;
       case OPERAND_OFFSET:
         return op->v;
@@ -738,6 +750,7 @@ block_publish(const rb_iseq_t *iseq, char *block, const struct block_layout *l,
 
     /* Publishing the code makes the literals visible to the GC. */
     body->iseq_encoded = code;
+    rb_iseq_shape_sync(body);
 
     const VALUE *const objects = (const VALUE *)(block + l->pool[ISEQ_LITERAL_OBJECT]);
     for (unsigned int i = 0; i < object_count; i++) {
@@ -832,7 +845,10 @@ rb_iseq_builder_position(const struct rb_iseq_builder *b, unsigned int insn_inde
 static rb_code_t *
 write_operand(rb_code_t *p, uint64_t v, unsigned int base_width, unsigned int width)
 {
-    if (width != base_width) {
+    if (base_width == ISEQ_SHAPE_WIDTH) {
+        memset(p, 0, width);
+    }
+    else if (width != base_width) {
         memset(p, 0xff, base_width);
         memcpy(p + base_width, &v, sizeof(v));
     }

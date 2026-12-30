@@ -5086,12 +5086,14 @@ proc_ruby2_keywords(VALUE procval)
                 const rb_iseq_t *copy =
                     rb_iseq_dup_with_independent_caches(proc->block.as.captured.code.iseq);
                 iseq_param_flags_ptr(ISEQ_BODY(copy))->ruby2_keywords = true;
+                rb_iseq_shape_sync(ISEQ_BODY(copy));
                 RB_VM_LOCKING() {
                     RB_OBJ_WRITE(procval, &proc->block.as.captured.code.val, (VALUE)copy);
                 }
             }
             else {
                 iseq_param_flags_ptr(ISEQ_BODY(proc->block.as.captured.code.iseq))->ruby2_keywords = true;
+                rb_iseq_shape_sync(ISEQ_BODY(proc->block.as.captured.code.iseq));
             }
         }
         else {

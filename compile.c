@@ -2096,6 +2096,7 @@ iseq_set_use_block(rb_iseq_t *iseq)
     struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
     if (!iseq_param_flags(body).use_block) {
         iseq_param_flags_ptr(body)->use_block = true;
+        rb_iseq_shape_sync(body); /* eval can reach an already published iseq */
 
         rb_vm_t *vm = GET_VM();
 
@@ -2738,7 +2739,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                 break;
             }
         }
-        INSN *enter = new_insn_body(iseq, line, node_id, BIN(enter), 2, Qnil, UINT2NUM(stack_max));
+        INSN *enter = new_insn_body(iseq, line, node_id, BIN(enter), 3, Qnil, Qnil, UINT2NUM(stack_max));
         ELEM_INSERT_NEXT(&anchor->anchor, &enter->link);
     }
 
@@ -2947,6 +2948,9 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                       case TS_JITCELL: /* a slot of its own, which starts out empty */
                           rb_iseq_builder_literal(builder, ISEQ_LITERAL_RAW, UINTPTR_MAX, 0);
                           break;
+                      case TS_SHAPE:
+                        rb_iseq_builder_shape(builder);
+                        break;
                       case TS_FUNCPTR:
                       case TS_BUILTIN:
                         rb_iseq_builder_literal(builder, ISEQ_LITERAL_RAW, operands[j], operands[j]);
@@ -12174,6 +12178,9 @@ insn_data_to_s_detail(INSN *iobj)
               case TS_JITCELL:
                 rb_str_cat2(str, "<jit>");
                 break;
+              case TS_SHAPE:
+                rb_str_cat2(str, "<shape>");
+                break;
               case TS_FUNCPTR:
                 {
                     void *func = (void *)OPERAND_AT(iobj, j);
@@ -12594,6 +12601,10 @@ iseq_build_from_ary_body(rb_iseq_t *iseq, LINK_ANCHOR *const anchor,
                         break;
                       case TS_ID:
                         argv[j] = rb_to_symbol_type(op);
+                        break;
+                      case TS_JITCELL:
+                      case TS_SHAPE:
+                        argv[j] = Qnil;
                         break;
                       case TS_CDHASH:
                         {
@@ -13476,6 +13487,7 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
     VALUE code_buf, kinds_buf;
     rb_code_t *code = ALLOCV_N(rb_code_t, code_buf, iseq_size);
     MEMCPY(code, body->iseq_encoded, rb_code_t, iseq_size);
+    if (iseq_size) memset(code + ISEQ_SHAPE_OFFSET, 0, ISEQ_SHAPE_WIDTH); /* enter */
     /* indexed by the slot's distance from the first raw one */
     uint8_t *kinds = ALLOCV_N(uint8_t, kinds_buf, raw_max + object_count + 1);
     MEMZERO(kinds, uint8_t, raw_max + object_count + 1);
