@@ -190,21 +190,28 @@ rb_zjit_iseq_set_jit_entry(const rb_iseq_t *iseq, void *code_ptr)
 
 extern VALUE *rb_vm_base_ptr(struct rb_control_frame_struct *cfp);
 
+// The functions below rewrite opcodes of code which other ractors may be running.
+// An opcode is two bytes at any address, so the write is not atomic: stop them.
+
 // Convert a given ISEQ's instructions to zjit_* instructions
 void
 rb_zjit_profile_enable(const rb_iseq_t *iseq)
 {
-    rb_code_t *const encoded = ISEQ_BODY(iseq)->iseq_encoded;
-    const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
+    RB_VM_LOCKING() {
+        rb_vm_barrier();
 
-    for (unsigned int insn_idx = 0; insn_idx < size;) {
-        rb_code_t *pc = encoded + insn_idx;
-        int insn = rb_iseq_insn_at(pc);
-        int zjit_insn = vm_bare_insn_to_zjit_insn(insn);
-        if (insn != zjit_insn) {
-            rb_iseq_insn_write(pc, zjit_insn);
+        rb_code_t *const encoded = ISEQ_BODY(iseq)->iseq_encoded;
+        const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
+
+        for (unsigned int insn_idx = 0; insn_idx < size;) {
+            rb_code_t *pc = encoded + insn_idx;
+            int insn = rb_iseq_insn_at(pc);
+            int zjit_insn = vm_bare_insn_to_zjit_insn(insn);
+            if (insn != zjit_insn) {
+                rb_iseq_insn_write(pc, zjit_insn);
+            }
+            insn_idx += rb_iseq_insn_bytesize(pc);
         }
-        insn_idx += rb_iseq_insn_bytesize(pc);
     }
 }
 
@@ -232,17 +239,21 @@ rb_zjit_iseq_has_profiled_enough(const rb_iseq_t *iseq)
 void
 rb_zjit_profile_disable(const rb_iseq_t *iseq)
 {
-    rb_code_t *const encoded = ISEQ_BODY(iseq)->iseq_encoded;
-    const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
+    RB_VM_LOCKING() {
+        rb_vm_barrier();
 
-    for (unsigned int insn_idx = 0; insn_idx < size;) {
-        rb_code_t *pc = encoded + insn_idx;
-        int insn = rb_iseq_insn_at(pc);
-        int bare_insn = vm_zjit_insn_to_bare_insn(insn);
-        if (insn != bare_insn) {
-            rb_iseq_insn_write(pc, bare_insn);
+        rb_code_t *const encoded = ISEQ_BODY(iseq)->iseq_encoded;
+        const unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
+
+        for (unsigned int insn_idx = 0; insn_idx < size;) {
+            rb_code_t *pc = encoded + insn_idx;
+            int insn = rb_iseq_insn_at(pc);
+            int bare_insn = vm_zjit_insn_to_bare_insn(insn);
+            if (insn != bare_insn) {
+                rb_iseq_insn_write(pc, bare_insn);
+            }
+            insn_idx += rb_iseq_insn_bytesize(pc);
         }
-        insn_idx += rb_iseq_insn_bytesize(pc);
     }
 }
 
@@ -257,9 +268,13 @@ rb_zjit_insn_to_bare_insn(int insn)
 void
 rb_zjit_iseq_insn_set(const rb_iseq_t *iseq, unsigned int insn_idx, enum ruby_vminsn_type bare_insn)
 {
-    rb_code_t *pc = ISEQ_BODY(iseq)->iseq_encoded + insn_idx;
-    RUBY_ASSERT(vm_zjit_insn_to_bare_insn(rb_iseq_insn_at(pc)) == (int)bare_insn);
-    rb_iseq_insn_write(pc, bare_insn);
+    RB_VM_LOCKING() {
+        rb_vm_barrier();
+
+        rb_code_t *pc = ISEQ_BODY(iseq)->iseq_encoded + insn_idx;
+        RUBY_ASSERT(vm_zjit_insn_to_bare_insn(rb_iseq_insn_at(pc)) == (int)bare_insn);
+        rb_iseq_insn_write(pc, bare_insn);
+    }
 }
 
 void
