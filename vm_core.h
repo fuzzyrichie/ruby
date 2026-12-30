@@ -757,12 +757,13 @@ ISEQ_CALL_DATA(const struct rb_iseq_constant_body *body)
 /* struct rb_call_data, which is not always complete here */
 #define ISEQ_CALL_DATA_SIZE (2 * sizeof(void *))
 
-/* Where the literal pools are in the code block: after the call data. */
+/* Where the literal pools are in the code block: after the call data and the
+ * word naming the iseq. */
 static inline size_t
 rb_iseq_literals_offset(const struct rb_iseq_constant_body *body)
 {
     size_t offset = (ISEQ_IS_OFFSET(body) + ISEQ_IS_BYTESIZE(body) + 7) & ~(size_t)7;
-    return (offset + iseq_body_ci_size(body) * ISEQ_CALL_DATA_SIZE + 7) & ~(size_t)7;
+    return ((offset + iseq_body_ci_size(body) * ISEQ_CALL_DATA_SIZE + 7) & ~(size_t)7) + sizeof(VALUE);
 }
 
 /* The literal pools and their counts, which iseqs with no literals do without. */
@@ -899,6 +900,7 @@ rb_iseq_stack_max(const struct rb_iseq_constant_body *body)
     memcpy(&v, p + 1, sizeof(v));
     return (unsigned int)v;
 }
+
 
 /* The line info, see iseq.c.  Once compacted it follows the code, and the body
  * has no pointer to it.  NULL if there is none. */
@@ -1411,7 +1413,7 @@ struct rb_block {
 typedef struct rb_control_frame_struct {
     const rb_code_t *pc;    // cfp[0]
     VALUE *sp;              // cfp[1]
-    const rb_iseq_t *_iseq; // cfp[2] -- use CFP_ISEQ(cfp) to read
+    const void *_code;      // cfp[2] -- tagged code, or a non-ISEQ pointer: use CFP_ISEQ(cfp) to read
     VALUE self;             // cfp[3] / block[0]
     const VALUE *ep;        // cfp[4] / block[1]
     const void *block_code; // cfp[5] / block[2] -- iseq, ifunc, or forwarded block handler
@@ -2086,14 +2088,48 @@ rb_obj_is_iseq(VALUE iseq)
 #define RUBY_VM_NORMAL_ISEQ_P(iseq)  rb_obj_is_iseq((VALUE)iseq)
 #endif
 
+/* A frame running an iseq points at its code, tagged with this bit.  Other
+ * frames hold NULL or a GC object there (an ifunc, or a dummy frame's iseq). */
+#define CFP_CODE_TAG ((uintptr_t)1)
+
+static inline const void *
+rb_cfp_code_of(const rb_iseq_t *iseq)
+{
+    return (const void *)((uintptr_t)iseq->body->iseq_encoded | CFP_CODE_TAG);
+}
+
+static inline bool
+rb_cfp_code_p(const void *field)
+{
+    return ((uintptr_t)field & CFP_CODE_TAG) != 0;
+}
+
+/* Where the iseq of some code is named: the word before enter's JIT slot. */
+static inline VALUE *
+rb_iseq_owner_slot(const void *code)
+{
+    uint32_t slot;
+    memcpy(&slot, (const unsigned char *)code + 2, sizeof(slot));
+    return (VALUE *)(rb_vm_memo_base + (size_t)slot * sizeof(VALUE)) - 1;
+}
+
+static inline const rb_iseq_t *
+rb_cfp_field_iseq(const void *field)
+{
+    if (RB_LIKELY(rb_cfp_code_p(field))) {
+        return (const rb_iseq_t *)*rb_iseq_owner_slot((const void *)((uintptr_t)field & ~CFP_CODE_TAG));
+    }
+    return (const rb_iseq_t *)field;
+}
+
 static inline int
 VM_FRAME_CFRAME_P(const rb_control_frame_t *cfp)
 {
     int cframe_p = VM_ENV_FLAGS(cfp->ep, VM_FRAME_FLAG_CFRAME) != 0;
-    // With zjit_jit_frame, cfp->_iseq may be stale (not yet materialized),
+    // With zjit_jit_frame, cfp->_code may be stale (not yet materialized),
     // so skip this assertion when jit_return is set (zjit.h is not available here).
     VM_ASSERT(cfp->jit_return ||
-              RUBY_VM_NORMAL_ISEQ_P(cfp->_iseq) != cframe_p ||
+              RUBY_VM_NORMAL_ISEQ_P(rb_cfp_field_iseq(cfp->_code)) != cframe_p ||
               (VM_FRAME_TYPE(cfp) & VM_FRAME_MAGIC_MASK) == VM_FRAME_MAGIC_DUMMY);
     return cframe_p;
 }

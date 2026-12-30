@@ -1370,7 +1370,7 @@ impl rb_block {
 pub struct rb_control_frame_struct {
     pub pc: *const rb_code_t,
     pub sp: *mut VALUE,
-    pub _iseq: *const rb_iseq_t,
+    pub _code: *const ::std::os::raw::c_void,
     pub self_: VALUE,
     pub ep: *const VALUE,
     pub block_code: *const ::std::os::raw::c_void,
@@ -2553,6 +2553,7 @@ unsafe extern "C" {
     pub fn rb_get_iseq_body_param_opt_num(iseq: *const rb_iseq_t) -> ::std::os::raw::c_int;
     pub fn rb_get_iseq_body_param_opt_table(iseq: *const rb_iseq_t) -> *const VALUE;
     pub fn rb_get_ec_cfp(ec: *const rb_execution_context_t) -> *mut rb_control_frame_struct;
+    pub fn rb_cfp_code_for(iseq: *const rb_iseq_t) -> *const ::std::os::raw::c_void;
     pub fn rb_get_cfp_iseq(cfp: *mut rb_control_frame_struct) -> *const rb_iseq_t;
     pub fn rb_get_cfp_pc(cfp: *mut rb_control_frame_struct) -> *mut rb_code_t;
     pub fn rb_get_cfp_sp(cfp: *mut rb_control_frame_struct) -> *mut VALUE;

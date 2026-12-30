@@ -163,7 +163,8 @@ segment_grow(enum rb_segment_kind kind, size_t size)
 static inline size_t
 segment_size(enum rb_segment_kind kind, size_t size)
 {
-    return kind == ISEQ_SEGMENT_CODE ? size : (size + 7) & ~(size_t)7;
+    /* code starts at an even address: frames tag it, see CFP_CODE_TAG */
+    return kind == ISEQ_SEGMENT_CODE ? (size + 1) & ~(size_t)1 : (size + 7) & ~(size_t)7;
 }
 
 static struct size_class *
@@ -730,6 +731,10 @@ block_publish(const rb_iseq_t *iseq, char *block, const struct block_layout *l,
     }
 
     body->memo_end = (VALUE *)(block + l->code);
+    /* The word before enter's JIT slot, the first raw literal, names the iseq:
+     * it is how frames get from their code to it. */
+    *(VALUE *)(block + l->pool[ISEQ_LITERAL_RAW] - sizeof(VALUE)) = (VALUE)iseq;
+    RUBY_ASSERT(((uintptr_t)code & CFP_CODE_TAG) == 0);
 
     /* Publishing the code makes the literals visible to the GC. */
     body->iseq_encoded = code;

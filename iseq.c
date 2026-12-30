@@ -707,6 +707,8 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
         bool jit_payload_p = jit_payload != NULL;
 #endif
         if (reference_updating) {
+            /* the word which names this iseq to frames, in case it moved */
+            if (body->iseq_encoded) *rb_iseq_owner_slot(body->iseq_encoded) = (VALUE)iseq;
 #if USE_YJIT || USE_ZJIT
             if (jit_payload_p) {
                 if (jit_payload_lock_p) {

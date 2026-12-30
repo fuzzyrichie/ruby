@@ -3363,7 +3363,7 @@ zjit_materialize_frames(const rb_execution_context_t *ec, rb_control_frame_t *cf
         if (CFP_ZJIT_FRAME_P(cfp)) {
             const zjit_jit_frame_t *jit_frame = CFP_ZJIT_FRAME(cfp);
             cfp->pc = jit_frame->pc;
-            cfp->_iseq = (rb_iseq_t *)jit_frame->iseq;
+            cfp->_code = jit_frame->iseq ? rb_cfp_code_of(jit_frame->iseq) : NULL;
             if (ZJIT_FRAME_MATERIALIZE_BLOCK_CODE_P(jit_frame)) {
                 cfp->block_code = NULL;
             }
@@ -4264,7 +4264,9 @@ rb_execution_context_update(rb_execution_context_t *ec)
                 }
             }
             else {
-                rb_gc_update_moved_ptr(&cfp->_iseq);
+                if (!rb_cfp_code_p(cfp->_code)) {
+                    rb_gc_update_moved_ptr(&cfp->_code);
+                }
                 rb_gc_update_moved_ptr(&cfp->block_code);
             }
 
@@ -4336,7 +4338,14 @@ rb_execution_context_mark_ctx(const struct rb_gc_mark_ctx *ctx, const rb_executi
                 }
             }
             else {
-                rb_gc_mark_movable_ctx(ctx, (VALUE)cfp->_iseq);
+                if (rb_cfp_code_p(cfp->_code)) {
+                    /* pinned: the word naming it may not be updated yet when
+                     * compaction next walks this frame */
+                    rb_gc_mark((VALUE)rb_cfp_field_iseq(cfp->_code));
+                }
+                else {
+                    rb_gc_mark_movable_ctx(ctx, (VALUE)cfp->_code);
+                }
                 rb_gc_mark_movable_ctx(ctx, (VALUE)cfp->block_code);
             }
 
@@ -5304,7 +5313,7 @@ Init_VM(void)
         rb_root_fiber_obj_setup(th, th->ractor->objspace);
 
         rb_vm_register_global_object((VALUE)iseq);
-        th->ec->cfp->_iseq = iseq;
+        th->ec->cfp->_code = iseq;
         th->ec->cfp->pc = ISEQ_BODY(iseq)->iseq_encoded;
         th->ec->cfp->self = th->top_self;
 

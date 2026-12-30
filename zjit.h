@@ -171,7 +171,7 @@ CFP_ISEQ(const rb_control_frame_t *cfp)
     if (CFP_ZJIT_FRAME_P(cfp)) {
         return CFP_ZJIT_FRAME(cfp)->iseq;
     }
-    return cfp->_iseq;
+    return rb_cfp_field_iseq(cfp->_code);
 }
 
 #endif // #ifndef ZJIT_H

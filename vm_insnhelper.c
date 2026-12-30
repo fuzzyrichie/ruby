@@ -427,7 +427,10 @@ vm_push_frame(rb_execution_context_t *ec,
     *cfp = (const struct rb_control_frame_struct) {
         .pc         = pc,
         .sp         = sp,
-        ._iseq      = iseq,
+        /* a frame with an iseq to run points at its code; C and dummy frames
+         * keep what they were given */
+        ._code      = (type & VM_FRAME_FLAG_CFRAME) || (type & VM_FRAME_MAGIC_MASK) == VM_FRAME_MAGIC_DUMMY ?
+                      (const void *)iseq : rb_cfp_code_of(iseq),
         .self       = self,
         .ep         = sp - 1,
         .block_code = NULL,
@@ -2751,19 +2754,21 @@ static inline VALUE *
 vm_base_ptr(const rb_control_frame_t *cfp)
 {
     const rb_control_frame_t *prev_cfp = RUBY_VM_PREVIOUS_CONTROL_FRAME(cfp);
+    /* once: finding it from the frame takes several dependent loads */
+    const rb_iseq_t *const iseq = CFP_ISEQ(cfp);
 
-    if (CFP_ISEQ(cfp) && VM_FRAME_RUBYFRAME_P(cfp)) {
-        VALUE *bp = prev_cfp->sp + ISEQ_BODY(CFP_ISEQ(cfp))->local_table_size + VM_ENV_DATA_SIZE;
+    if (iseq && VM_FRAME_RUBYFRAME_P(cfp)) {
+        VALUE *bp = prev_cfp->sp + ISEQ_BODY(iseq)->local_table_size + VM_ENV_DATA_SIZE;
 
-        if (iseq_param_flags(ISEQ_BODY(CFP_ISEQ(cfp))).forwardable && VM_ENV_LOCAL_P(cfp->ep)) {
-            int lts = ISEQ_BODY(CFP_ISEQ(cfp))->local_table_size;
-            int params = iseq_param_size(ISEQ_BODY(CFP_ISEQ(cfp)));
+        if (iseq_param_flags(ISEQ_BODY(iseq)).forwardable && VM_ENV_LOCAL_P(cfp->ep)) {
+            int lts = ISEQ_BODY(iseq)->local_table_size;
+            int params = iseq_param_size(ISEQ_BODY(iseq));
 
             CALL_INFO ci = (CALL_INFO)cfp->ep[-(VM_ENV_DATA_SIZE + (lts - params))]; // skip EP stuff, CI should be last local
             bp += vm_ci_argc(ci);
         }
 
-        if (ISEQ_BODY(CFP_ISEQ(cfp))->type == ISEQ_TYPE_METHOD || VM_FRAME_BMETHOD_P(cfp)) {
+        if (ISEQ_BODY(iseq)->type == ISEQ_TYPE_METHOD || VM_FRAME_BMETHOD_P(cfp)) {
             /* adjust `self' */
             bp += 1;
         }

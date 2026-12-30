@@ -6906,7 +6906,8 @@ fn gen_push_frame(
     };
     asm.mov(cfp_opnd(RUBY_OFFSET_CFP_SP), sp);
     let iseq: Opnd = if let Some(iseq) = frame.iseq {
-        VALUE::from(iseq).into()
+        // the frame points at the code, not the iseq
+        Opnd::const_ptr(unsafe { rb_cfp_code_for(iseq) } as *const u8)
     } else {
         0.into()
     };

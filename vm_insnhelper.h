@@ -113,10 +113,10 @@ enum vm_regan_acttype {
   /* set current stack value as x */
 
 // instruction sequence C struct
-// Uses cfp->_iseq directly because the interpreter always has a valid _iseq
+// Uses cfp->_code directly because the interpreter always has a valid _code
 // field (it's written on exit from JIT code). Code in vm_insnhelper.c that
 // may be called as a ZJIT fallback should use CFP_ISEQ() instead.
-#define GET_ISEQ() (GET_CFP()->_iseq)
+#define GET_ISEQ() (rb_cfp_field_iseq(GET_CFP()->_code))
 
 /**********************************************************/
 /* deal with variables                                    */
