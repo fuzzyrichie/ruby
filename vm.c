@@ -663,6 +663,20 @@ rb_jit_call_threshold(void)
     return 0;
 }
 
+static void vm_stackoverflow(void);
+
+/* Compiled code does not execute enter's check, so make it on the way in, for a
+ * frame which would otherwise have started there. */
+static inline void
+rb_vm_jit_entry_check(const rb_execution_context_t *ec)
+{
+    const rb_control_frame_t *const cfp = ec->cfp;
+    const struct rb_iseq_constant_body *const body = ISEQ_BODY(CFP_ISEQ(cfp));
+    if (cfp->pc == body->iseq_encoded) {
+        CHECK_VM_STACK_OVERFLOW0(cfp, cfp->sp, rb_iseq_stack_max(body));
+    }
+}
+
 #if USE_YJIT || USE_ZJIT
 // Execute JIT code compiled by yjit_compile() or zjit_compile()
 static inline VALUE
@@ -672,6 +686,7 @@ jit_exec(rb_execution_context_t *ec)
     if (rb_yjit_enabled_p) {
         rb_jit_func_t func = yjit_compile(ec);
         if (func) {
+            rb_vm_jit_entry_check(ec);
             return func(ec, ec->cfp);
         }
         return Qundef;
@@ -683,6 +698,7 @@ jit_exec(rb_execution_context_t *ec)
     if (zjit_entry) {
         rb_jit_func_t func = zjit_compile(ec);
         if (func) {
+            rb_vm_jit_entry_check(ec);
             VALUE result = ((rb_zjit_func_t)zjit_entry)(ec, ec->cfp, func);
             return result;
         }
@@ -1022,7 +1038,7 @@ vm_set_top_stack(rb_execution_context_t *ec, const rb_iseq_t *iseq, const rb_box
                   GC_GUARDED_PTR(box),
                   (VALUE)vm_cref_new_toplevel(ec), /* cref or me */
                   ISEQ_BODY(iseq)->iseq_encoded, ec->cfp->sp,
-                  ISEQ_BODY(iseq)->local_table_size, rb_iseq_stack_max(ISEQ_BODY(iseq)));
+                  ISEQ_BODY(iseq)->local_table_size, 0 /* enter checks */);
 }
 
 static void
@@ -1033,7 +1049,7 @@ vm_set_eval_stack(rb_execution_context_t *ec, const rb_iseq_t *iseq, const rb_cr
                   (VALUE)cref, /* cref or me */
                   ISEQ_BODY(iseq)->iseq_encoded,
                   ec->cfp->sp, ISEQ_BODY(iseq)->local_table_size,
-                  rb_iseq_stack_max(ISEQ_BODY(iseq)));
+                  0 /* enter checks */);
 }
 
 static void
@@ -2047,7 +2063,7 @@ invoke_block(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE self, cons
                   ISEQ_BODY(iseq)->iseq_encoded + opt_pc,
                   ec->cfp->sp + arg_size,
                   ISEQ_BODY(iseq)->local_table_size - arg_size,
-                  rb_iseq_stack_max(ISEQ_BODY(iseq)));
+                  rb_iseq_entry_stack_max(ISEQ_BODY(iseq), opt_pc));
 }
 
 static inline void
@@ -2064,7 +2080,7 @@ invoke_bmethod(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE self, co
                   ISEQ_BODY(iseq)->iseq_encoded + opt_pc,
                   ec->cfp->sp + 1 /* self */ + arg_size,
                   ISEQ_BODY(iseq)->local_table_size - arg_size,
-                  rb_iseq_stack_max(ISEQ_BODY(iseq)));
+                  rb_iseq_entry_stack_max(ISEQ_BODY(iseq), opt_pc));
 
     VM_ENV_FLAGS_SET(ec->cfp->ep, VM_FRAME_FLAG_FINISH);
 }
@@ -3590,7 +3606,7 @@ vm_exec_handle_exception(rb_execution_context_t *ec, enum ruby_tag_type state, V
                           ISEQ_BODY(catch_iseq)->iseq_encoded,
                           cfp->sp + arg_size /* push value */,
                           ISEQ_BODY(catch_iseq)->local_table_size - arg_size,
-                          rb_iseq_stack_max(ISEQ_BODY(catch_iseq)));
+                          0 /* enter checks */);
 
             state = 0;
             ec->tag->state = TAG_NONE;

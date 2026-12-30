@@ -179,6 +179,7 @@ default:                        \
         if (rb_yjit_enabled_p) { \
             rb_jit_func_t func = yjit_compile(ec); \
             if (func) { \
+                rb_vm_jit_entry_check(ec); \
                 val = func(ec, ec->cfp); \
                 if (ec->tag->state) THROW_EXCEPTION(val); \
             } \
@@ -186,6 +187,7 @@ default:                        \
         else if ((zjit_entry = (rb_zjit_func_t)rb_zjit_entry)) { \
             rb_jit_func_t func = zjit_compile(ec); \
             if (func) { \
+                rb_vm_jit_entry_check(ec); \
                 val = zjit_entry(ec, ec->cfp, func); \
             } \
         } \

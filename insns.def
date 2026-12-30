@@ -57,17 +57,20 @@
  */
 
 /* nop */
-/* The first instruction of every iseq, and where its callers look for what they
- * need to call it: the slot holding its JIT code, and how deep its value stack
- * gets.  Entries for optional parameters skip it, so it does nothing. */
+/* The first instruction of every iseq.  It holds the slot of its JIT code and
+ * how deep its value stack gets, and checks that there is room for that, so that
+ * callers do not.  Entries for optional parameters skip it, and their callers
+ * check instead, see rb_iseq_entry_stack_max().  Compiled code does not check
+ * here either: whoever jumps into it has. */
 DEFINE_INSN
 enter
 (JIT_CELL jit_cell, rb_num_t stack_max)
 ()
 ()
+// attr bool leaf = false; /* raises SystemStackError */
 {
     (void)jit_cell;
-    (void)stack_max;
+    CHECK_VM_STACK_OVERFLOW0(GET_CFP(), GET_SP(), stack_max);
 }
 
 DEFINE_INSN
@@ -837,7 +840,7 @@ defineclass
                   (VALUE)cref,
                   ISEQ_BODY(class_iseq)->iseq_encoded, GET_SP(),
                   ISEQ_BODY(class_iseq)->local_table_size,
-                  rb_iseq_stack_max(ISEQ_BODY(class_iseq)));
+                  0 /* enter checks */);
     RESTORE_REGS();
     NEXT_INSN();
 }
