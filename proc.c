@@ -258,7 +258,13 @@ block_mark_and_move(struct rb_block *block)
         {
             struct rb_captured_block *captured = &block->as.captured;
             rb_gc_mark_and_move(&captured->self);
-            rb_gc_mark_and_move(&captured->code.val);
+            {
+                /* code never moves; a code value only keeps its iseq alive */
+                VALUE owner = rb_vm_block_code_owner(captured->code.val);
+                const bool is_code = owner != captured->code.val;
+                rb_gc_mark_and_move(&owner);
+                if (!is_code) captured->code.val = owner;
+            }
             if (captured->ep) {
                 rb_gc_mark_and_move((VALUE *)&captured->ep[VM_ENV_DATA_INDEX_ENV]);
             }
@@ -578,8 +584,9 @@ refinement_iseq_install(VALUE procval, rb_proc_t *proc)
     const rb_iseq_t *copied_iseq = refinement_iseq_copy(recipe);
 
     RB_VM_LOCKING() {
-        if (!FL_TEST_RAW((VALUE)proc->block.as.captured.code.iseq, ISEQ_REFINED_COPY)) {
-            RB_OBJ_WRITE(procval, &proc->block.as.captured.code.val, (VALUE)copied_iseq);
+        if (!FL_TEST_RAW((VALUE)vm_captured_iseq(&proc->block.as.captured), ISEQ_REFINED_COPY)) {
+            *(VALUE *)&proc->block.as.captured.code.val = rb_captured_code_of(copied_iseq);
+            RB_OBJ_WRITTEN(procval, Qundef, (VALUE)copied_iseq);
         }
     }
 }
@@ -587,7 +594,7 @@ refinement_iseq_install(VALUE procval, rb_proc_t *proc)
 static inline void
 refinement_iseq_ensure(VALUE procval, rb_proc_t *proc)
 {
-    if (UNLIKELY(!FL_TEST_RAW((VALUE)proc->block.as.captured.code.iseq, ISEQ_REFINED_COPY))) {
+    if (UNLIKELY(!FL_TEST_RAW((VALUE)vm_captured_iseq(&proc->block.as.captured), ISEQ_REFINED_COPY))) {
         refinement_iseq_install(procval, proc);
     }
 }
@@ -675,7 +682,7 @@ proc_refined(int argc, VALUE *argv, VALUE self)
         Check_Type(argv[i], T_MODULE);
     }
 
-    const rb_iseq_t *src_iseq = src->block.as.captured.code.iseq;
+    const rb_iseq_t *src_iseq = vm_captured_iseq(&src->block.as.captured);
     VALUE src_recipe = rb_proc_refinements_recipe(self);
     const rb_cref_t *src_cref, *base_cref;
     if (NIL_P(src_recipe)) {
@@ -1848,7 +1855,7 @@ rb_vm_block_min_max_arity(const struct rb_block *block, int *max)
   again:
     switch (vm_block_type(block)) {
       case block_type_iseq:
-        return rb_iseq_min_max_arity(rb_iseq_check(block->as.captured.code.iseq), max);
+        return rb_iseq_min_max_arity(rb_iseq_check(vm_captured_iseq(&block->as.captured)), max);
       case block_type_proc:
         block = vm_proc_block(block->as.proc);
         goto again;
@@ -2013,7 +2020,7 @@ rb_proc_get_iseq(VALUE self, int *is_proc)
 
     switch (vm_block_type(block)) {
       case block_type_iseq:
-        return rb_iseq_check(block->as.captured.code.iseq);
+        return rb_iseq_check(vm_captured_iseq(&block->as.captured));
       case block_type_proc:
         return rb_proc_get_iseq(block->as.proc, is_proc);
       case block_type_ifunc:
@@ -2108,8 +2115,8 @@ rb_proc_eq(VALUE self, VALUE other)
                 return Qfalse;
             }
         }
-        else if (self_block->as.captured.code.iseq != \
-                other_block->as.captured.code.iseq) {
+        else if (vm_captured_iseq(&self_block->as.captured) != \
+                vm_captured_iseq(&other_block->as.captured)) {
             return Qfalse;
         }
         break;
@@ -2298,7 +2305,7 @@ rb_hash_proc(st_index_t hash, VALUE prc)
             }
         }
         else {
-            hash = iseq_location_hash(hash, proc->block.as.captured.code.iseq);
+            hash = iseq_location_hash(hash, vm_captured_iseq(&proc->block.as.captured));
         }
         break;
       case block_type_ifunc:
@@ -2407,7 +2414,7 @@ rb_block_to_s(VALUE self, const struct rb_block *block, const char *additional_i
         goto again;
       case block_type_iseq:
         {
-            const rb_iseq_t *iseq = rb_iseq_check(block->as.captured.code.iseq);
+            const rb_iseq_t *iseq = rb_iseq_check(vm_captured_iseq(&block->as.captured));
             rb_str_catf(str, "%p %"PRIsVALUE":%d", (void *)self,
                         rb_iseq_path(iseq),
                         ISEQ_BODY(iseq)->location.first_lineno);
@@ -3726,7 +3733,7 @@ method_def_min_max_arity(const rb_method_definition_t *def, int *max)
       case VM_METHOD_TYPE_BMETHOD:
         return rb_proc_min_max_arity(def->body.bmethod.proc, max);
       case VM_METHOD_TYPE_ISEQ:
-        return rb_iseq_min_max_arity(rb_iseq_check(def->body.iseq.iseqptr), max);
+        return rb_iseq_min_max_arity(def_iseq_ptr((rb_method_definition_t *)def), max);
       case VM_METHOD_TYPE_UNDEF:
       case VM_METHOD_TYPE_NOTIMPLEMENTED:
         return *max = 0;
@@ -3905,7 +3912,7 @@ method_def_iseq(const rb_method_definition_t *def)
 {
     switch (def->type) {
       case VM_METHOD_TYPE_ISEQ:
-        return rb_iseq_check(def->body.iseq.iseqptr);
+        return def_iseq_ptr((rb_method_definition_t *)def);
       case VM_METHOD_TYPE_BMETHOD:
         return rb_proc_get_iseq(def->body.bmethod.proc, 0);
       case VM_METHOD_TYPE_ALIAS:
@@ -4646,7 +4653,7 @@ proc_binding(VALUE self)
   again:
     switch (vm_block_type(block)) {
       case block_type_iseq:
-        iseq = block->as.captured.code.iseq;
+        iseq = vm_captured_iseq(&block->as.captured);
         binding_self = block->as.captured.self;
         env = VM_ENV_ENVVAL_PTR(block->as.captured.ep);
         break;
@@ -4680,7 +4687,8 @@ proc_binding(VALUE self)
     bindval = rb_binding_alloc(rb_cBinding);
     GetBindingPtr(bindval, bind);
     RB_OBJ_WRITE(bindval, &bind->block.as.captured.self, binding_self);
-    RB_OBJ_WRITE(bindval, &bind->block.as.captured.code.iseq, env->iseq);
+    *(VALUE *)&bind->block.as.captured.code.val = rb_captured_code_of(env->iseq);
+    RB_OBJ_WRITTEN(bindval, Qundef, (VALUE)env->iseq);
     rb_vm_block_ep_update(bindval, &bind->block, env->ep);
     RB_OBJ_WRITTEN(bindval, Qundef, VM_ENV_ENVVAL(env->ep));
 
@@ -5074,7 +5082,7 @@ proc_ruby2_keywords(VALUE procval)
 
     switch (proc->block.type) {
       case block_type_iseq: {
-        const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(proc->block.as.captured.code.iseq));
+        const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(vm_captured_iseq(&proc->block.as.captured)));
         if (flags.has_rest &&
                 !flags.has_post &&
                 !flags.has_kw &&
@@ -5084,16 +5092,17 @@ proc_ruby2_keywords(VALUE procval)
                  * source Proc until the first call, and the copy installed by
                  * it may be memoized and shared with sibling Procs */
                 const rb_iseq_t *copy =
-                    rb_iseq_dup_with_independent_caches(proc->block.as.captured.code.iseq);
+                    rb_iseq_dup_with_independent_caches(vm_captured_iseq(&proc->block.as.captured));
                 iseq_param_flags_ptr(ISEQ_BODY(copy))->ruby2_keywords = true;
                 rb_iseq_shape_sync(ISEQ_BODY(copy));
                 RB_VM_LOCKING() {
-                    RB_OBJ_WRITE(procval, &proc->block.as.captured.code.val, (VALUE)copy);
+                    *(VALUE *)&proc->block.as.captured.code.val = rb_captured_code_of(copy);
+                    RB_OBJ_WRITTEN(procval, Qundef, (VALUE)copy);
                 }
             }
             else {
-                iseq_param_flags_ptr(ISEQ_BODY(proc->block.as.captured.code.iseq))->ruby2_keywords = true;
-                rb_iseq_shape_sync(ISEQ_BODY(proc->block.as.captured.code.iseq));
+                iseq_param_flags_ptr(ISEQ_BODY(vm_captured_iseq(&proc->block.as.captured)))->ruby2_keywords = true;
+                rb_iseq_shape_sync(ISEQ_BODY(vm_captured_iseq(&proc->block.as.captured)));
             }
         }
         else {

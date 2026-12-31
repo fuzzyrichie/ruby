@@ -369,8 +369,10 @@ mark_and_move_method_entry(const struct rb_gc_mark_ctx *ctx, rb_method_entry_t *
 
         switch (def->type) {
           case VM_METHOD_TYPE_ISEQ:
-            if (def->body.iseq.iseqptr) {
-                rb_gc_mark_and_move_ptr_ctx(ctx, &def->body.iseq.iseqptr);
+            if (def->body.iseq.code) {
+                /* code never moves; this keeps its iseq alive */
+                VALUE owner = (VALUE)rb_iseq_of_code(def->body.iseq.code);
+                rb_gc_mark_and_move_ctx(ctx, &owner);
             }
             rb_gc_mark_and_move_ptr_ctx(ctx, &def->body.iseq.cref);
 

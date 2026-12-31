@@ -291,7 +291,7 @@ location_cfunc_p(rb_backtrace_location_t *loc)
       case VM_METHOD_TYPE_CFUNC:
         return true;
       case VM_METHOD_TYPE_ISEQ:
-        return is_internal_location(loc->cme->def->body.iseq.iseqptr);
+        return is_internal_location(def_iseq_ptr(loc->cme->def));
       default:
         return false;
     }
@@ -2196,7 +2196,7 @@ frame2iseq(VALUE frame)
                 const rb_callable_method_entry_t *cme = (rb_callable_method_entry_t *)frame;
                 switch (cme->def->type) {
                   case VM_METHOD_TYPE_ISEQ:
-                    return cme->def->body.iseq.iseqptr;
+                    return def_iseq_ptr(cme->def);
                   default:
                     return NULL;
                 }

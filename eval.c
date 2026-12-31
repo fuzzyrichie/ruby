@@ -1907,7 +1907,7 @@ refinement_import_methods_i(ID key, VALUE value, void *data)
     }
     rb_cref_t *new_cref = rb_vm_cref_dup_without_refinements(me->def->body.iseq.cref);
     CREF_REFINEMENTS_SET(new_cref, CREF_REFINEMENTS(arg->cref));
-    rb_add_method_iseq(arg->refinement, key, me->def->body.iseq.iseqptr, new_cref, METHOD_ENTRY_VISI(me));
+    rb_add_method_iseq(arg->refinement, key, def_iseq_ptr(me->def), new_cref, METHOD_ENTRY_VISI(me));
     return ID_TABLE_CONTINUE;
 }
 

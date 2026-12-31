@@ -6835,7 +6835,7 @@ fn gen_push_frame(
                     // Change cfp->block_code in the current frame. See vm_caller_setup_arg_block().
                     // VM_CFP_TO_CAPTURED_BLOCK does &cfp->self, rb_captured_block->code.iseq aliases
                     // with cfp->block_code.
-                    asm.store(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_BLOCK_CODE), VALUE::from(block_iseq).into());
+                    asm.store(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_BLOCK_CODE), Opnd::const_ptr(unsafe { rb_cfp_code_for(block_iseq) } as *const u8));
 
                     let cfp_self = asm.lea(Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SELF));
                     asm.or(cfp_self, Opnd::Imm(1))
@@ -7476,7 +7476,7 @@ fn gen_send_bmethod(
     }
 
     let capture = unsafe { proc_block.as_.captured.as_ref() };
-    let iseq = unsafe { *capture.code.iseq.as_ref() };
+    let iseq = unsafe { rb_jit_captured_iseq(capture) };
 
     if !procv.shareable_p() {
         let ractor_serial = unsafe { rb_yjit_cme_ractor_serial(cme) };
@@ -9826,12 +9826,17 @@ fn gen_invokeblock_specialized(
         }
 
         let comptime_captured = unsafe { ((comptime_handler.0 & !0x3) as *const rb_captured_block).as_ref().unwrap() };
-        let comptime_iseq = unsafe { *comptime_captured.code.iseq.as_ref() };
+        let comptime_iseq = unsafe { rb_jit_captured_iseq(comptime_captured) };
 
         asm_comment!(asm, "guard known ISEQ");
         let captured_opnd = asm.and(block_handler_opnd, Opnd::Imm(!0x3));
         let iseq_opnd = asm.load(Opnd::mem(64, captured_opnd, SIZEOF_VALUE_I32 * 2));
-        asm.cmp(iseq_opnd, VALUE::from(comptime_iseq).into());
+        // The field holds the block's code. Referring to the ISEQ as well keeps it
+        // alive, so that no other ISEQ can get that code address.
+        let keep = asm.load(VALUE::from(comptime_iseq).into());
+        asm.test(keep, keep);
+        let comptime_code = unsafe { rb_cfp_code_for(comptime_iseq) } as *const u8;
+        asm.cmp(iseq_opnd, Opnd::const_ptr(comptime_code));
         jit_chain_guard(
             JCC_JNE,
             jit,
@@ -9970,12 +9975,17 @@ fn gen_send_block_param_proxy(
     );
 
     let comptime_captured = unsafe { ((comptime_handler.0 & !0x3) as *const rb_captured_block).as_ref().unwrap() };
-    let comptime_iseq = unsafe { *comptime_captured.code.iseq.as_ref() };
+    let comptime_iseq = unsafe { rb_jit_captured_iseq(comptime_captured) };
 
     asm_comment!(asm, "guard known ISEQ");
     let captured_opnd = asm.and(block_handler_opnd, Opnd::Imm(!0x3));
     let iseq_opnd = asm.load(Opnd::mem(64, captured_opnd, SIZEOF_VALUE_I32 * 2));
-    asm.cmp(iseq_opnd, VALUE::from(comptime_iseq).into());
+    // The field holds the block's code. Referring to the ISEQ as well keeps it
+    // alive, so that no other ISEQ can get that code address.
+    let keep = asm.load(VALUE::from(comptime_iseq).into());
+    asm.test(keep, keep);
+    let comptime_code = unsafe { rb_cfp_code_for(comptime_iseq) } as *const u8;
+    asm.cmp(iseq_opnd, Opnd::const_ptr(comptime_code));
     jit_chain_guard(
         JCC_JNE,
         jit,

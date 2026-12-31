@@ -392,8 +392,8 @@ vm_fill_nil(VALUE *ptr, long n)
 }
 
 static void
-vm_push_frame(rb_execution_context_t *ec,
-              const rb_iseq_t *iseq,
+vm_push_frame_field(rb_execution_context_t *ec,
+              const void *field, /* rb_cfp_code_of(), or what C and dummy frames keep */
               VALUE type,
               VALUE self,
               VALUE specval,
@@ -405,7 +405,7 @@ vm_push_frame(rb_execution_context_t *ec,
 {
     rb_control_frame_t *const cfp = RUBY_VM_NEXT_CONTROL_FRAME(ec->cfp);
 
-    vm_check_frame(type, specval, cref_or_me, iseq);
+    vm_check_frame(type, specval, cref_or_me, rb_cfp_field_iseq(field));
     VM_ASSERT(local_size >= 0);
 
     /* check stack overflow */
@@ -427,10 +427,7 @@ vm_push_frame(rb_execution_context_t *ec,
     *cfp = (const struct rb_control_frame_struct) {
         .pc         = pc,
         .sp         = sp,
-        /* a frame with an iseq to run points at its code; C and dummy frames
-         * keep what they were given */
-        ._code      = (type & VM_FRAME_FLAG_CFRAME) || (type & VM_FRAME_MAGIC_MASK) == VM_FRAME_MAGIC_DUMMY ?
-                      (const void *)iseq : rb_cfp_code_of(iseq),
+        ._code      = field,
         .self       = self,
         .ep         = sp - 1,
         .block_code = NULL,
@@ -454,6 +451,17 @@ vm_push_frame(rb_execution_context_t *ec,
         SDR();
     }
     vm_push_frame_debug_counter_inc(ec, cfp, type);
+}
+
+/* A frame with an iseq to run points at its code; C and dummy frames keep what
+ * they were given. */
+static inline void
+vm_push_frame(rb_execution_context_t *ec, const rb_iseq_t *iseq, VALUE type, VALUE self, VALUE specval,
+              VALUE cref_or_me, const rb_code_t *pc, VALUE *sp, int local_size, int stack_max)
+{
+    const void *field = (type & VM_FRAME_FLAG_CFRAME) || (type & VM_FRAME_MAGIC_MASK) == VM_FRAME_MAGIC_DUMMY ?
+        (const void *)iseq : rb_cfp_code_of(iseq);
+    vm_push_frame_field(ec, field, type, self, specval, cref_or_me, pc, sp, local_size, stack_max);
 }
 
 static inline void
@@ -882,7 +890,7 @@ method_entry_iseqptr(const rb_callable_method_entry_t *me)
 {
     switch (me->def->type) {
       case VM_METHOD_TYPE_ISEQ:
-        return me->def->body.iseq.iseqptr;
+        return def_iseq_ptr(me->def);
       default:
         return NULL;
     }
@@ -2813,9 +2821,9 @@ vm_call_iseq_setup_tailcall_0start(rb_execution_context_t *ec, rb_control_frame_
     RB_DEBUG_COUNTER_INC(ccf_iseq_setup_tailcall_0start);
 
     const struct rb_callcache *cc = calling->cc;
-    const struct rb_iseq_constant_body *body = def_iseq_body(vm_cc_cme(cc)->def);
-    unsigned int param = iseq_param_size(body);
-    unsigned int local = body->local_table_size;
+    const unsigned char *code = def_iseq_code(vm_cc_cme(cc)->def);
+    unsigned int param = iseq_param_word_size(rb_code_param(code));
+    unsigned int local = rb_code_local_size(code);
     return vm_call_iseq_setup_tailcall(ec, cfp, calling, 0, param, local);
 }
 
@@ -2825,9 +2833,9 @@ vm_call_iseq_setup_normal_0start(rb_execution_context_t *ec, rb_control_frame_t 
     RB_DEBUG_COUNTER_INC(ccf_iseq_setup_0start);
 
     const struct rb_callcache *cc = calling->cc;
-    const struct rb_iseq_constant_body *body = def_iseq_body(vm_cc_cme(cc)->def);
-    int param = iseq_param_size(body);
-    int local = body->local_table_size;
+    const unsigned char *code = def_iseq_code(vm_cc_cme(cc)->def);
+    int param = iseq_param_word_size(rb_code_param(code));
+    int local = rb_code_local_size(code);
     return vm_call_iseq_setup_normal(ec, cfp, calling, vm_cc_cme(cc), 0, param, local);
 }
 
@@ -3221,7 +3229,7 @@ vm_call_iseq_setup_kwparm_kwarg(rb_execution_context_t *ec, rb_control_frame_t *
     RB_DEBUG_COUNTER_INC(ccf_iseq_kw1);
 
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    const struct rb_iseq_constant_body *body = def_iseq_body(vm_cc_cme(cc)->def);
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
     const struct rb_callinfo_kwarg *kw_arg = vm_ci_kwarg(ci);
     const int ci_kw_len = kw_arg->keyword_len;
     const VALUE * const ci_keywords = kw_arg->keywords;
@@ -3593,7 +3601,7 @@ vm_call_iseq_setup(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct r
 
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    const struct rb_iseq_constant_body *body = def_iseq_body(vm_cc_cme(cc)->def);
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
     unsigned int param_size = iseq_param_word_size(rb_code_param(body->iseq_encoded));
     unsigned int local_size = rb_code_local_size(body->iseq_encoded);
 
@@ -3610,7 +3618,7 @@ vm_call_iseq_fwd_setup(rb_execution_context_t *ec, rb_control_frame_t *cfp, stru
 
     const struct rb_callcache *cc = calling->cc;
     const rb_iseq_t *iseq = def_iseq_ptr(vm_cc_cme(cc)->def);
-    const struct rb_iseq_constant_body *body = def_iseq_body(vm_cc_cme(cc)->def);
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
     unsigned int param_size = iseq_param_size(body);
     unsigned int local_size = body->local_table_size;
 
@@ -3643,8 +3651,7 @@ static inline VALUE
 vm_call_iseq_setup_normal(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct rb_calling_info *calling, const rb_callable_method_entry_t *me,
                           int opt_pc, int param_size, int local_size)
 {
-    const rb_iseq_t *iseq = def_iseq_ptr(me->def);
-    const struct rb_iseq_constant_body *body = def_iseq_body(me->def);
+    const unsigned char *code = def_iseq_code(me->def);
 
     RUBY_DTRACE_METHOD_ENTRY_HOOK(ec, me->owner, me->def->original_id);
 
@@ -3652,11 +3659,12 @@ vm_call_iseq_setup_normal(rb_execution_context_t *ec, rb_control_frame_t *cfp, s
     VALUE *sp = argv + param_size;
     cfp->sp = argv - 1 /* recv */;
 
-    vm_push_frame(ec, iseq, VM_FRAME_MAGIC_METHOD | VM_ENV_FLAG_LOCAL, calling->recv,
-                  calling->block_handler, (VALUE)me,
-                  body->iseq_encoded + opt_pc, sp,
-                  local_size - param_size,
-                  rb_iseq_entry_stack_max(body, opt_pc));
+    vm_push_frame_field(ec, (const void *)((uintptr_t)code | CFP_CODE_TAG),
+                        VM_FRAME_MAGIC_METHOD | VM_ENV_FLAG_LOCAL, calling->recv,
+                        calling->block_handler, (VALUE)me,
+                        code + opt_pc, sp,
+                        local_size - param_size,
+                        opt_pc ? rb_code_stack_max(code) : 0); /* see rb_iseq_entry_stack_max() */
     return Qundef;
 }
 
@@ -3668,7 +3676,7 @@ vm_call_iseq_setup_tailcall(rb_execution_context_t *ec, rb_control_frame_t *cfp,
     VALUE *argv = cfp->sp - calling->argc;
     const rb_callable_method_entry_t *me = vm_cc_cme(cc);
     const rb_iseq_t *iseq = def_iseq_ptr(me->def);
-    const struct rb_iseq_constant_body *body = def_iseq_body(me->def);
+    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
     VALUE *src_argv = argv;
     VALUE *sp_orig, *sp;
     VALUE finish_flag = VM_FRAME_FINISHED_P(cfp) ? VM_FRAME_FLAG_FINISH : 0;
@@ -4354,7 +4362,7 @@ vm_call_iseq_bmethod(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct
     VM_ASSERT(vm_block_type(block) == block_type_iseq);
 
     const struct rb_captured_block *captured = &block->as.captured;
-    const rb_iseq_t *iseq = rb_iseq_check(captured->code.iseq);
+    const rb_iseq_t *iseq = rb_iseq_check(vm_captured_iseq(captured));
     VALUE * const argv = cfp->sp - calling->argc;
     const int arg_size = iseq_param_size(ISEQ_BODY(iseq));
 
@@ -5811,8 +5819,10 @@ vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *r
                                bool is_lambda, VALUE block_handler, const rb_cref_t *cref)
 {
     const struct rb_captured_block *captured = VM_BH_TO_ISEQ_BLOCK(block_handler);
-    const rb_iseq_t *iseq = rb_iseq_check(captured->code.iseq);
-    const union rb_iseq_param_word param = ISEQ_BODY(iseq)->param;
+    const rb_iseq_t *iseq = rb_iseq_check(vm_captured_iseq(captured));
+    VM_ASSERT(rb_cfp_code_p((const void *)captured->code.val));
+    const unsigned char *code = (const unsigned char *)(captured->code.val & ~(VALUE)CFP_CODE_TAG);
+    const union rb_iseq_param_word param = rb_code_param(code);
     VALUE * const rsp = GET_SP() - calling->argc;
     VALUE * const argv = rsp;
     const enum arg_setup_type arg_setup_type = is_lambda ? arg_setup_method : arg_setup_block;
@@ -5824,7 +5834,7 @@ vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *r
         opt_pc = vm_callee_setup_simple_block_arg(ec, calling, ci, iseq, argv, arg_setup_type, param.packed.flags, param.packed.lead_num);
     }
     else {
-        arg_size = iseq_param_size(ISEQ_BODY(iseq));
+        arg_size = iseq_param_word_size(param);
         opt_pc = vm_callee_setup_block_arg(ec, calling, ci, iseq, argv, arg_setup_type);
     }
     int frame_flag = VM_FRAME_MAGIC_BLOCK | (is_lambda ? VM_FRAME_FLAG_LAMBDA : 0);
@@ -5832,13 +5842,13 @@ vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *r
     SET_SP(rsp);
 
     /* cref is normally 0; Proc#refined supplies a refinement cref */
-    vm_push_frame(ec, iseq,
+    vm_push_frame_field(ec, (const void *)captured->code.val,
                   frame_flag,
                   captured->self,
                   VM_GUARDED_PREV_EP(captured->ep), (VALUE)cref,
-                  ISEQ_BODY(iseq)->iseq_encoded + opt_pc,
+                  code + opt_pc,
                   rsp + arg_size,
-                  ISEQ_BODY(iseq)->local_table_size - arg_size, rb_iseq_entry_stack_max(ISEQ_BODY(iseq), opt_pc));
+                  rb_code_local_size(code) - arg_size, opt_pc ? rb_code_stack_max(code) : 0);
 
     return Qundef;
 }
@@ -6004,7 +6014,7 @@ vm_make_proc_with_iseq(const rb_iseq_t *blockiseq)
     }
 
     captured = VM_CFP_TO_CAPTURED_BLOCK(cfp);
-    captured->code.iseq = blockiseq;
+    captured->code.val = rb_captured_code_of(blockiseq);
 
     return rb_vm_make_proc(ec, captured, rb_cProc);
 }
@@ -6565,7 +6575,7 @@ rb_vm_untag_block_handler(VALUE block_handler)
       case block_handler_type_iseq:
       case block_handler_type_ifunc: {
         struct rb_captured_block *captured = VM_TAGGED_PTR_REF(block_handler, 0x03);
-        return captured->code.val;
+        return rb_vm_block_code_owner(captured->code.val); /* the iseq, not its code */
       }
       case block_handler_type_proc:
       case block_handler_type_symbol:

@@ -1183,7 +1183,7 @@ vm_caller_setup_arg_block(const rb_execution_context_t *ec, rb_control_frame_t *
     }
     else if (blockiseq != NULL) { /* likely */
         struct rb_captured_block *captured = VM_CFP_TO_CAPTURED_BLOCK(reg_cfp);
-        captured->code.iseq = blockiseq;
+        captured->code.val = rb_captured_code_of(blockiseq);
         return VM_BH_FROM_ISEQ_BLOCK(captured);
     }
     else {

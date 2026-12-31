@@ -6471,7 +6471,7 @@ rb_raw_obj_info_buitin_type(char *const buff, const size_t buff_size, const VALU
                         switch (me->def->type) {
                           case VM_METHOD_TYPE_ISEQ:
                             APPEND_S(" (iseq:");
-                            rb_raw_obj_info(BUFF_ARGS, (VALUE)me->def->body.iseq.iseqptr);
+                            rb_raw_obj_info(BUFF_ARGS, (VALUE)rb_iseq_of_code(me->def->body.iseq.code));
                             APPEND_S(")");
                             break;
                           default:

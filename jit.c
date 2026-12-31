@@ -483,6 +483,12 @@ rb_get_ec_cfp(const rb_execution_context_t *ec)
 
 const void *rb_cfp_code_for(const rb_iseq_t *iseq);
 
+const rb_iseq_t *
+rb_jit_captured_iseq(const struct rb_captured_block *captured)
+{
+    return vm_captured_iseq(captured);
+}
+
 /* What a frame running iseq holds where CFP_ISEQ() looks. */
 const void *
 rb_cfp_code_for(const rb_iseq_t *iseq)

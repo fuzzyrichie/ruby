@@ -499,7 +499,8 @@ static void
 vm_bind_update_env(VALUE bindval, rb_binding_t *bind, VALUE envval)
 {
     const rb_env_t *env = (rb_env_t *)envval;
-    RB_OBJ_WRITE(bindval, &bind->block.as.captured.code.iseq, env->iseq);
+    *(VALUE *)&bind->block.as.captured.code.val = rb_captured_code_of(env->iseq);
+    RB_OBJ_WRITTEN(bindval, Qundef, (VALUE)env->iseq);
     rb_vm_block_ep_update(bindval, &bind->block, env->ep);
 }
 
@@ -1477,7 +1478,8 @@ vm_proc_create_from_captured(VALUE klass,
     VM_ASSERT(VM_EP_IN_HEAP_P(GET_EC(), captured->ep));
 
     /* copy block */
-    RB_OBJ_WRITE(procval, &proc->block.as.captured.code.val, captured->code.val);
+    *(VALUE *)&proc->block.as.captured.code.val = captured->code.val;
+    rb_vm_captured_written(procval, captured);
     RB_OBJ_WRITE(procval, &proc->block.as.captured.self, captured->self);
     rb_vm_block_ep_update(procval, &proc->block, captured->ep);
 
@@ -1496,7 +1498,8 @@ rb_vm_block_copy(VALUE obj, const struct rb_block *dst, const struct rb_block *s
       case block_type_iseq:
       case block_type_ifunc:
         RB_OBJ_WRITE(obj, &dst->as.captured.self, src->as.captured.self);
-        RB_OBJ_WRITE(obj, &dst->as.captured.code.val, src->as.captured.code.val);
+        *(VALUE *)&dst->as.captured.code.val = src->as.captured.code.val;
+        rb_vm_captured_written(obj, &src->as.captured);
         rb_vm_block_ep_update(obj, dst, src->as.captured.ep);
         break;
       case block_type_symbol:
@@ -1571,7 +1574,7 @@ rb_proc_dup_with_iseq_and_recipe(VALUE self, const rb_iseq_t *iseq, VALUE recipe
     VM_ASSERT(vm_block_type(&src->block) == block_type_iseq);
 
     struct rb_block block = src->block;
-    block.as.captured.code.iseq = iseq;
+    block.as.captured.code.val = rb_captured_code_of(iseq);
 
     VALUE procval = proc_create(rb_obj_class(self), &block, src->header.is_from_method, src->header.is_lambda);
     rb_proc_set_refinements_recipe(procval, recipe);
@@ -1933,7 +1936,8 @@ VALUE
 rb_vm_make_proc_lambda(const rb_execution_context_t *ec, const struct rb_captured_block *captured, VALUE klass, int8_t is_lambda)
 {
     VALUE procval;
-    enum imemo_type code_type = imemo_type(captured->code.val);
+    /* a code address means Ruby code */
+    enum imemo_type code_type = rb_cfp_code_p((const void *)captured->code.val) ? imemo_iseq : imemo_type(captured->code.val);
 
     if (!VM_ENV_ESCAPED_P(captured->ep)) {
         rb_control_frame_t *cfp = VM_CAPTURED_BLOCK_TO_CFP(captured);
@@ -1994,7 +1998,8 @@ rb_vm_make_binding(const rb_execution_context_t *ec, const rb_control_frame_t *s
     GetBindingPtr(bindval, bind);
     vm_bind_update_env(bindval, bind, envval);
     RB_OBJ_WRITE(bindval, &bind->block.as.captured.self, cfp->self);
-    RB_OBJ_WRITE(bindval, &bind->block.as.captured.code.iseq, CFP_ISEQ(cfp));
+    *(VALUE *)&bind->block.as.captured.code.val = rb_captured_code_of(CFP_ISEQ(cfp));
+    RB_OBJ_WRITTEN(bindval, Qundef, (VALUE)CFP_ISEQ(cfp));
     RB_OBJ_WRITE(bindval, &bind->pathobj, ISEQ_PATHOBJ(ISEQ_BODY(CFP_ISEQ(ruby_level_cfp))));
     bind->no_realpath = ISEQ_BODY(CFP_ISEQ(ruby_level_cfp))->no_realpath;
     bind->first_lineno = rb_vm_get_sourceline(ruby_level_cfp);
@@ -2095,7 +2100,7 @@ invoke_iseq_block_from_c(rb_execution_context_t *ec, const struct rb_captured_bl
                          VALUE self, int argc, const VALUE *argv, int kw_splat, VALUE passed_block_handler,
                          const rb_cref_t *cref, int is_lambda, const rb_callable_method_entry_t *me)
 {
-    const rb_iseq_t *iseq = rb_iseq_check(captured->code.iseq);
+    const rb_iseq_t *iseq = rb_iseq_check(vm_captured_iseq(captured));
     int opt_pc;
     VALUE type = VM_FRAME_MAGIC_BLOCK | (is_lambda ? VM_FRAME_FLAG_LAMBDA : 0);
     rb_control_frame_t *cfp = ec->cfp;
@@ -3770,7 +3775,7 @@ current_box_on_cfp(const rb_execution_context_t *ec, const rb_control_frame_t *c
         VM_BOX_ASSERT(cme, "cme should be valid");
         VM_BOX_ASSERT(cme->def, "cme->def shold be valid");
         if (cme->def->type == VM_METHOD_TYPE_ISEQ &&
-            (ISEQ_BODY(cme->def->body.iseq.iseqptr)->builtin_attrs & BUILTIN_ATTR_CALLER_USER_BOX)) {
+            (def_iseq_body(cme->def)->builtin_attrs & BUILTIN_ATTR_CALLER_USER_BOX)) {
             const rb_control_frame_t *owner_cfp = rb_vm_search_cf_from_ep(ec, cfp, lep);
             if (owner_cfp) {
                 box = caller_user_box_on_cfp(ec, RUBY_VM_PREVIOUS_CONTROL_FRAME(owner_cfp));
@@ -4334,7 +4339,7 @@ rb_execution_context_mark_ctx(const struct rb_gc_mark_ctx *ctx, const rb_executi
                 // was initialized by ZJIT and may have been written later by
                 // vm_caller_setup_arg_block (ISEQ frames) or rb_iterate0 (C frames).
                 if (!ZJIT_FRAME_MATERIALIZE_BLOCK_CODE_P(jit_frame)) {
-                    rb_gc_mark_movable_ctx(ctx, (VALUE)cfp->block_code);
+                    rb_gc_mark_movable_ctx(ctx, rb_vm_block_code_owner((VALUE)cfp->block_code));
                 }
             }
             else {
@@ -4346,7 +4351,7 @@ rb_execution_context_mark_ctx(const struct rb_gc_mark_ctx *ctx, const rb_executi
                 else {
                     rb_gc_mark_movable_ctx(ctx, (VALUE)cfp->_code);
                 }
-                rb_gc_mark_movable_ctx(ctx, (VALUE)cfp->block_code);
+                rb_gc_mark_movable_ctx(ctx, rb_vm_block_code_owner((VALUE)cfp->block_code));
             }
 
             if (VM_ENV_LOCAL_P(ep) && VM_ENV_BOXED_P(ep)) {

@@ -1172,12 +1172,12 @@ rb_method_definition_set(const rb_method_entry_t *me, rb_method_definition_t *de
           case VM_METHOD_TYPE_ISEQ:
             {
                 rb_method_iseq_t *iseq_body = (rb_method_iseq_t *)opts;
-                const rb_iseq_t *iseq = rb_iseq_check(iseq_body->iseqptr);
+                const rb_iseq_t *iseq = rb_iseq_of_code(iseq_body->code);
                 rb_cref_t *method_cref, *cref = iseq_body->cref;
 
                 /* setup iseq first (before invoking GC) */
-                RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, iseq);
-                def->body.iseq.body = ISEQ_BODY(iseq);
+                def->body.iseq.code = iseq_body->code;
+                RB_OBJ_WRITTEN(me, Qundef, iseq);
 
                 // Methods defined in `with_jit` should be considered METHOD_ENTRY_BASIC
                 if (rb_iseq_attr_p(iseq, BUILTIN_ATTR_C_TRACE)) {
@@ -1268,7 +1268,7 @@ method_definition_reset(const rb_method_entry_t *me)
 
     switch (def->type) {
       case VM_METHOD_TYPE_ISEQ:
-        RB_OBJ_WRITTEN(me, Qundef, def->body.iseq.iseqptr);
+        RB_OBJ_WRITTEN(me, Qundef, def_iseq_ptr(def));
         RB_OBJ_WRITTEN(me, Qundef, def->body.iseq.cref);
         break;
       case VM_METHOD_TYPE_ATTRSET:
@@ -1843,9 +1843,9 @@ get_overloaded_cme(const rb_callable_method_entry_t *cme)
                                                       false);
 
         RB_OBJ_WRITE(me, &def->body.iseq.cref, cme->def->body.iseq.cref);
-        const rb_iseq_t *iseq = rb_iseq_check(ISEQ_MANDATORY_ONLY_ISEQ(cme->def->body.iseq.iseqptr));
-        RB_OBJ_WRITE(me, &def->body.iseq.iseqptr, iseq);
-        def->body.iseq.body = ISEQ_BODY(iseq);
+        const rb_iseq_t *iseq = rb_iseq_check(ISEQ_MANDATORY_ONLY_ISEQ(def_iseq_ptr(cme->def)));
+        def->body.iseq.code = ISEQ_BODY(iseq)->iseq_encoded;
+        RB_OBJ_WRITTEN(me, Qundef, iseq);
         RB_OBJ_WRITE(me, &def->original_module, cme->def->original_module);
 
         ASSERT_vm_locking();
@@ -1922,7 +1922,7 @@ void
 rb_add_method_iseq(VALUE klass, ID mid, const rb_iseq_t *iseq, rb_cref_t *cref, rb_method_visibility_t visi)
 {
     rb_method_iseq_t iseq_body = {
-        .iseqptr = iseq,
+        .code = ISEQ_BODY(rb_iseq_check(iseq))->iseq_encoded,
         .cref = cref,
     };
 
@@ -3032,7 +3032,7 @@ rb_method_definition_eq(const rb_method_definition_t *d1, const rb_method_defini
 
     switch (d1->type) {
       case VM_METHOD_TYPE_ISEQ:
-        return d1->body.iseq.iseqptr == d2->body.iseq.iseqptr;
+        return d1->body.iseq.code == d2->body.iseq.code;
       case VM_METHOD_TYPE_CFUNC:
         return
           d1->body.cfunc.func == d2->body.cfunc.func &&
@@ -3068,7 +3068,7 @@ rb_hash_method_definition(st_index_t hash, const rb_method_definition_t *def)
 
     switch (def->type) {
       case VM_METHOD_TYPE_ISEQ:
-        return rb_hash_uint(hash, (st_index_t)def->body.iseq.iseqptr->body);
+        return rb_hash_uint(hash, (st_index_t)def->body.iseq.code);
       case VM_METHOD_TYPE_CFUNC:
         hash = rb_hash_uint(hash, (st_index_t)def->body.cfunc.func);
         return rb_hash_uint(hash, def->body.cfunc.argc);
@@ -3477,13 +3477,13 @@ rb_mod_ruby2_keywords(int argc, VALUE *argv, VALUE module)
         if (module == defined_class || origin_class == defined_class) {
             switch (me->def->type) {
               case VM_METHOD_TYPE_ISEQ: {
-                const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(me->def->body.iseq.iseqptr));
+                const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(def_iseq_ptr(me->def)));
                 if (flags.has_rest &&
                         !flags.has_post &&
                         !flags.has_kw &&
                         !flags.has_kwrest) {
-                    iseq_param_flags_ptr(ISEQ_BODY(me->def->body.iseq.iseqptr))->ruby2_keywords = true;
-                    rb_iseq_shape_sync(ISEQ_BODY(me->def->body.iseq.iseqptr));
+                    iseq_param_flags_ptr(ISEQ_BODY(def_iseq_ptr(me->def)))->ruby2_keywords = true;
+                    rb_iseq_shape_sync(ISEQ_BODY(def_iseq_ptr(me->def)));
                     rb_clear_method_cache(module, name);
                 }
                 else {
@@ -3499,7 +3499,7 @@ rb_mod_ruby2_keywords(int argc, VALUE *argv, VALUE module)
 
                 if (vm_block_handler_type(procval) == block_handler_type_iseq) {
                     const struct rb_captured_block *captured = VM_BH_TO_ISEQ_BLOCK(procval);
-                    const rb_iseq_t *iseq = rb_iseq_check(captured->code.iseq);
+                    const rb_iseq_t *iseq = rb_iseq_check(vm_captured_iseq(captured));
                     const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
                     if (flags.has_rest &&
                             !flags.has_post &&

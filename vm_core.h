@@ -958,13 +958,19 @@ rb_iseq_jit_cell(const struct rb_iseq_constant_body *body)
 }
 
 static inline unsigned int
-rb_iseq_stack_max(const struct rb_iseq_constant_body *body)
+rb_code_stack_max(const unsigned char *code)
 {
-    const unsigned char *p = (const unsigned char *)body->iseq_encoded + ISEQ_SHAPE_OFFSET + ISEQ_SHAPE_WIDTH;
+    const unsigned char *p = code + ISEQ_SHAPE_OFFSET + ISEQ_SHAPE_WIDTH;
     if (RB_LIKELY(*p != 0xff)) return *p;
     uint64_t v; /* escaped */
     memcpy(&v, p + 1, sizeof(v));
     return (unsigned int)v;
+}
+
+static inline unsigned int
+rb_iseq_stack_max(const struct rb_iseq_constant_body *body)
+{
+    return rb_code_stack_max(body->iseq_encoded);
 }
 
 
@@ -1170,6 +1176,21 @@ rb_iseq_attr_p(const rb_iseq_t *iseq, enum rb_builtin_attr attr)
     return (ISEQ_BODY(iseq)->builtin_attrs & attr) == attr;
 }
 
+/* Where the iseq of some code is named: the word before enter's JIT slot. */
+static inline VALUE *
+rb_iseq_owner_slot(const void *code)
+{
+    uint32_t slot;
+    memcpy(&slot, (const unsigned char *)code + 2, sizeof(slot));
+    return (VALUE *)(rb_vm_memo_base + (size_t)slot * sizeof(VALUE)) - 1;
+}
+
+static inline const rb_iseq_t *
+rb_iseq_of_code(const void *code)
+{
+    return (const rb_iseq_t *)*rb_iseq_owner_slot(code);
+}
+
 static inline const rb_iseq_t *
 def_iseq_ptr(rb_method_definition_t *def)
 {
@@ -1177,15 +1198,20 @@ def_iseq_ptr(rb_method_definition_t *def)
 #if VM_CHECK_MODE > 0
     if (def->type != VM_METHOD_TYPE_ISEQ) rb_bug("def_iseq_ptr: not iseq (%d)", def->type);
 #endif
-    return rb_iseq_check(def->body.iseq.iseqptr);
+    return rb_iseq_of_code(def->body.iseq.code); /* loaded, or it had no code */
+}
+
+static inline const unsigned char *
+def_iseq_code(const rb_method_definition_t *def)
+{
+    VM_ASSERT(def->type == VM_METHOD_TYPE_ISEQ);
+    return def->body.iseq.code;
 }
 
 static inline const struct rb_iseq_constant_body *
 def_iseq_body(const rb_method_definition_t *def)
 {
-    VM_ASSERT(def->type == VM_METHOD_TYPE_ISEQ);
-    VM_ASSERT(def->body.iseq.body == ISEQ_BODY(def->body.iseq.iseqptr));
-    return def->body.iseq.body;
+    return ISEQ_BODY(rb_iseq_of_code(def_iseq_code(def)));
 }
 
 enum ruby_special_exceptions {
@@ -2170,22 +2196,44 @@ rb_cfp_code_p(const void *field)
     return ((uintptr_t)field & CFP_CODE_TAG) != 0;
 }
 
-/* Where the iseq of some code is named: the word before enter's JIT slot. */
-static inline VALUE *
-rb_iseq_owner_slot(const void *code)
-{
-    uint32_t slot;
-    memcpy(&slot, (const unsigned char *)code + 2, sizeof(slot));
-    return (VALUE *)(rb_vm_memo_base + (size_t)slot * sizeof(VALUE)) - 1;
-}
-
 static inline const rb_iseq_t *
 rb_cfp_field_iseq(const void *field)
 {
     if (RB_LIKELY(rb_cfp_code_p(field))) {
-        return (const rb_iseq_t *)*rb_iseq_owner_slot((const void *)((uintptr_t)field & ~CFP_CODE_TAG));
+        return rb_iseq_of_code((const void *)((uintptr_t)field & ~CFP_CODE_TAG));
     }
     return (const rb_iseq_t *)field;
+}
+
+/* A block of Ruby code holds its code address in captured->code, tagged as in a
+ * frame, so that yield needs nothing else.  cfp->block_code shares the field.
+ * The tag makes the value look like a Fixnum to the GC: mark such a field with
+ * rb_vm_block_code_mark*() and follow a store into an object with
+ * rb_vm_captured_written().  ifunc blocks hold their ifunc. */
+static inline VALUE
+rb_captured_code_of(const rb_iseq_t *iseq)
+{
+    return (VALUE)rb_cfp_code_of(iseq);
+}
+
+static inline const rb_iseq_t *
+vm_captured_iseq(const struct rb_captured_block *captured)
+{
+    return rb_cfp_field_iseq((const void *)captured->code.val);
+}
+
+/* The object which a code field keeps alive: the iseq of the code, or itself */
+static inline VALUE
+rb_vm_block_code_owner(VALUE code)
+{
+    return rb_cfp_code_p((const void *)code) ? (VALUE)rb_cfp_field_iseq((const void *)code) : code;
+}
+
+/* The write barrier for a captured block just stored in obj */
+static inline void
+rb_vm_captured_written(VALUE obj, const struct rb_captured_block *captured)
+{
+    RB_OBJ_WRITTEN(obj, Qundef, rb_vm_block_code_owner(captured->code.val));
 }
 
 static inline int
@@ -2385,12 +2433,9 @@ VM_BH_ISEQ_BLOCK_P(VALUE block_handler)
     if ((block_handler & 0x03) == 0x01) {
 #if VM_CHECK_MODE > 0
         struct rb_captured_block *captured = VM_TAGGED_PTR_REF(block_handler, 0x03);
-        if (!imemo_type_p(captured->code.val, imemo_iseq)) {
-            rb_bug("not imemo_iseq. captured:%p IMEMO_P(captured->code.val):%d, "
-                   "flags:%.*" PRIxVALUE,
-                   (void *)captured,
-                   RB_TYPE_P(captured->code.val, T_IMEMO),
-                   (int)(sizeof(VALUE) * CHAR_BIT / 4), RBASIC(captured->code.val)->flags);
+        if (!rb_cfp_code_p((const void *)captured->code.val)) {
+            rb_bug("not a code address. captured:%p code:%p",
+                   (void *)captured, (void *)captured->code.val);
         }
 #endif
         return 1;
@@ -2486,7 +2531,7 @@ vm_block_type(const struct rb_block *block)
 #if VM_CHECK_MODE > 0
     switch (block->type) {
       case block_type_iseq:
-        VM_ASSERT(imemo_type_p(block->as.captured.code.val, imemo_iseq));
+        VM_ASSERT(rb_cfp_code_p((const void *)block->as.captured.code.val));
         break;
       case block_type_ifunc:
         VM_ASSERT(imemo_type_p(block->as.captured.code.val, imemo_ifunc));
@@ -2535,7 +2580,7 @@ static inline const rb_iseq_t *
 vm_block_iseq(const struct rb_block *block)
 {
     switch (vm_block_type(block)) {
-      case block_type_iseq: return rb_iseq_check(block->as.captured.code.iseq);
+      case block_type_iseq: return rb_iseq_check(vm_captured_iseq(&block->as.captured));
       case block_type_proc: return vm_proc_iseq(block->as.proc);
       case block_type_ifunc:
       case block_type_symbol: return NULL;

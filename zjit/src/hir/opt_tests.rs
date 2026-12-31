@@ -5391,8 +5391,8 @@ mod hir_opt_tests {
           v30:CInt64[1] = GuardBitEquals v29, CInt64(1) recompile
           v31:CInt64[-4] = Const CInt64(-4)
           v32:CInt64 = IntAnd v27, v31
-          v33:Iseq = LoadField v32, :code_iseq@0x1001
-          v34:Iseq[VALUE(0x1008)] = GuardBitEquals v33, Value(VALUE(0x1008)) recompile
+          v33:CPtr = LoadField v32, :code_iseq@0x1001
+          v34:CPtr[CPtr(0x1002)] = GuardBitEquals v33, CPtr(0x1002) recompile
           v35:BasicObject = InvokeBlockIseqDirect (0x1008), v32, v10, v12, v14, v16, v18, v20, v22, v24
           CheckInterrupts
           Return v35
@@ -5598,27 +5598,27 @@ mod hir_opt_tests {
         bb5():
           v20:CInt64[-4] = Const CInt64(-4)
           v21:CInt64 = IntAnd v13, v20
-          v22:Iseq = LoadField v21, :code_iseq@0x1001
-          v23:Iseq[VALUE(0x1008)] = Const Value(VALUE(0x1008))
+          v22:CPtr = LoadField v21, :code_iseq@0x1001
+          v23:CPtr[CPtr(0x1002)] = Const CPtr(0x1002)
           v24:CBool = IsBitEqual v22, v23
           CondBranch v24, bb7(), bb8()
         bb7():
-          v62:BasicObject = LoadField v21, :captured_self@0x1010
+          v62:BasicObject = LoadField v21, :captured_self@0x1003
           PushInlineFrame <block>, v62 (0x1008), captured=v21, num_args=1
           v55:Fixnum[2] = Const Value(2)
-          PatchPoint MethodRedefined(Integer@0x1018, *@0x1020, cme:0x1028)
+          PatchPoint MethodRedefined(Integer@0x1028, *@0x1030, cme:0x1038)
           v94:Fixnum[20] = Const Value(20)
           PopInlineFrame
           Jump bb4(v94)
         bb8():
-          v28:Iseq[VALUE(0x1050)] = Const Value(VALUE(0x1050))
+          v28:CPtr[CPtr(0x1060)] = Const CPtr(0x1060)
           v29:CBool = IsBitEqual v22, v28
           CondBranch v29, bb9(), bb10()
         bb9():
-          v81:BasicObject = LoadField v21, :captured_self@0x1010
-          PushInlineFrame <block>, v81 (0x1050), captured=v21, num_args=1
+          v81:BasicObject = LoadField v21, :captured_self@0x1003
+          PushInlineFrame <block>, v81 (0x1068), captured=v21, num_args=1
           v74:Fixnum[1] = Const Value(1)
-          PatchPoint MethodRedefined(Integer@0x1018, +@0x1058, cme:0x1060)
+          PatchPoint MethodRedefined(Integer@0x1028, +@0x1088, cme:0x1090)
           v95:Fixnum[11] = Const Value(11)
           PopInlineFrame
           Jump bb4(v95)
@@ -5682,27 +5682,27 @@ mod hir_opt_tests {
         bb5():
           v20:CInt64[-4] = Const CInt64(-4)
           v21:CInt64 = IntAnd v13, v20
-          v22:Iseq = LoadField v21, :code_iseq@0x1001
-          v23:Iseq[VALUE(0x1008)] = Const Value(VALUE(0x1008))
+          v22:CPtr = LoadField v21, :code_iseq@0x1001
+          v23:CPtr[CPtr(0x1002)] = Const CPtr(0x1002)
           v24:CBool = IsBitEqual v22, v23
           CondBranch v24, bb7(), bb8()
         bb7():
-          v62:BasicObject = LoadField v21, :captured_self@0x1010
+          v62:BasicObject = LoadField v21, :captured_self@0x1003
           PushInlineFrame <block>, v62 (0x1008), captured=v21, num_args=1
           v55:Fixnum[1] = Const Value(1)
-          PatchPoint MethodRedefined(Integer@0x1018, +@0x1020, cme:0x1028)
+          PatchPoint MethodRedefined(Integer@0x1028, +@0x1030, cme:0x1038)
           v94:Fixnum[11] = Const Value(11)
           PopInlineFrame
           Jump bb4(v94)
         bb8():
-          v28:Iseq[VALUE(0x1050)] = Const Value(VALUE(0x1050))
+          v28:CPtr[CPtr(0x1060)] = Const CPtr(0x1060)
           v29:CBool = IsBitEqual v22, v28
           CondBranch v29, bb9(), bb10()
         bb9():
-          v81:BasicObject = LoadField v21, :captured_self@0x1010
-          PushInlineFrame <block>, v81 (0x1050), captured=v21, num_args=1
+          v81:BasicObject = LoadField v21, :captured_self@0x1003
+          PushInlineFrame <block>, v81 (0x1068), captured=v21, num_args=1
           v74:Fixnum[2] = Const Value(2)
-          PatchPoint MethodRedefined(Integer@0x1018, *@0x1058, cme:0x1060)
+          PatchPoint MethodRedefined(Integer@0x1028, *@0x1088, cme:0x1090)
           v95:Fixnum[20] = Const Value(20)
           PopInlineFrame
           Jump bb4(v95)
@@ -5765,27 +5765,27 @@ mod hir_opt_tests {
         bb5():
           v20:CInt64[-4] = Const CInt64(-4)
           v21:CInt64 = IntAnd v13, v20
-          v22:Iseq = LoadField v21, :code_iseq@0x1001
-          v23:Iseq[VALUE(0x1008)] = Const Value(VALUE(0x1008))
+          v22:CPtr = LoadField v21, :code_iseq@0x1001
+          v23:CPtr[CPtr(0x1002)] = Const CPtr(0x1002)
           v24:CBool = IsBitEqual v22, v23
           CondBranch v24, bb7(), bb8()
         bb7():
-          v62:BasicObject = LoadField v21, :captured_self@0x1010
+          v62:BasicObject = LoadField v21, :captured_self@0x1003
           PushInlineFrame <block>, v62 (0x1008), captured=v21, num_args=1
           v55:Fixnum[1] = Const Value(1)
-          PatchPoint MethodRedefined(Integer@0x1018, +@0x1020, cme:0x1028)
+          PatchPoint MethodRedefined(Integer@0x1028, +@0x1030, cme:0x1038)
           v94:Fixnum[11] = Const Value(11)
           PopInlineFrame
           Jump bb4(v94)
         bb8():
-          v28:Iseq[VALUE(0x1050)] = Const Value(VALUE(0x1050))
+          v28:CPtr[CPtr(0x1060)] = Const CPtr(0x1060)
           v29:CBool = IsBitEqual v22, v28
           CondBranch v29, bb9(), bb10()
         bb9():
-          v81:BasicObject = LoadField v21, :captured_self@0x1010
-          PushInlineFrame <block>, v81 (0x1050), captured=v21, num_args=1
+          v81:BasicObject = LoadField v21, :captured_self@0x1003
+          PushInlineFrame <block>, v81 (0x1068), captured=v21, num_args=1
           v74:Fixnum[2] = Const Value(2)
-          PatchPoint MethodRedefined(Integer@0x1018, *@0x1058, cme:0x1060)
+          PatchPoint MethodRedefined(Integer@0x1028, *@0x1088, cme:0x1090)
           v95:Fixnum[20] = Const Value(20)
           PopInlineFrame
           Jump bb4(v95)
@@ -5842,15 +5842,15 @@ mod hir_opt_tests {
         bb5():
           v20:CInt64[-4] = Const CInt64(-4)
           v21:CInt64 = IntAnd v13, v20
-          v22:Iseq = LoadField v21, :code_iseq@0x1001
-          v23:Iseq[VALUE(0x1008)] = Const Value(VALUE(0x1008))
+          v22:CPtr = LoadField v21, :code_iseq@0x1001
+          v23:CPtr[CPtr(0x1002)] = Const CPtr(0x1002)
           v24:CBool = IsBitEqual v22, v23
           CondBranch v24, bb7(), bb8()
         bb7():
-          v57:BasicObject = LoadField v21, :captured_self@0x1010
+          v57:BasicObject = LoadField v21, :captured_self@0x1003
           PushInlineFrame <block>, v57 (0x1008), captured=v21, num_args=1
           v50:Fixnum[1] = Const Value(1)
-          PatchPoint MethodRedefined(Integer@0x1018, +@0x1020, cme:0x1028)
+          PatchPoint MethodRedefined(Integer@0x1028, +@0x1030, cme:0x1038)
           v66:Fixnum[11] = Const Value(11)
           PopInlineFrame
           Jump bb4(v66)
@@ -5954,8 +5954,8 @@ mod hir_opt_tests {
         bb5():
           v20:CInt64[-4] = Const CInt64(-4)
           v21:CInt64 = IntAnd v13, v20
-          v22:Iseq = LoadField v21, :code_iseq@0x1011
-          v23:Iseq[VALUE(0x1018)] = Const Value(VALUE(0x1018))
+          v22:CPtr = LoadField v21, :code_iseq@0x1011
+          v23:CPtr[CPtr(0x1012)] = Const CPtr(0x1012)
           v24:CBool = IsBitEqual v22, v23
           CondBranch v24, bb7(), bb8()
         bb7():
@@ -26522,14 +26522,14 @@ mod hir_opt_tests {
           v90:CInt64[1] = GuardBitEquals v89, CInt64(1) recompile
           v91:CInt64[-4] = Const CInt64(-4)
           v92:CInt64 = IntAnd v87, v91
-          v93:Iseq = LoadField v92, :code_iseq@0x1001
-          v94:Iseq[VALUE(0x1008)] = GuardBitEquals v93, Value(VALUE(0x1008)) recompile
+          v93:CPtr = LoadField v92, :code_iseq@0x1001
+          v94:CPtr[CPtr(0x1002)] = GuardBitEquals v93, CPtr(0x1002) recompile
           v101:Fixnum[1] = Const Value(1)
           v102:Fixnum = FixnumAdd v53, v101
           Jump bb8(v102)
         bb4():
           v27:CPtr = LoadSP
-          StoreField v27, :i@0x1010, v122
+          StoreField v27, :i@0x1003, v122
           v30:BasicObject = InvokeBuiltin <inline_expr>, v8
           PatchPoint NoEPEscape(each)
           CheckInterrupts

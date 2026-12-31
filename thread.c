@@ -6321,7 +6321,7 @@ rb_resolve_me_location(const rb_method_entry_t *me, VALUE resolved_location[5])
     def = rb_method_entry_def_acquire(me);
     switch (def->type) {
       case VM_METHOD_TYPE_ISEQ: {
-        const rb_iseq_t *iseq = def->body.iseq.iseqptr;
+        const rb_iseq_t *iseq = rb_iseq_of_code(def->body.iseq.code);
         const rb_code_location_t code_location = rb_iseq_body_code_location(ISEQ_BODY(iseq));
         const rb_code_location_t *loc = &code_location;
         path = rb_iseq_path(iseq);

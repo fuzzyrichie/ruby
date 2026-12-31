@@ -139,10 +139,10 @@ typedef struct rb_iseq_struct rb_iseq_t;
 #endif
 
 typedef struct rb_method_iseq_struct {
-    const rb_iseq_t * iseqptr; /*!< iseq pointer, should be separated from iseqval */
+    /* The method's code.  Calls need nothing else: enter says how to set up the
+     * frame.  The iseq which owns the code is found with rb_iseq_of_code(). */
+    const unsigned char *code;
     rb_cref_t * cref;          /*!< class reference, should be marked */
-    /* ISEQ_BODY(iseqptr), so method calls don't need to load the iseq object */
-    const struct rb_iseq_constant_body *body;
 } rb_method_iseq_t;
 
 typedef VALUE (*rb_cfunc_t)(ANYARGS);

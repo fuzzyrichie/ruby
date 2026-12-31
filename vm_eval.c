@@ -2077,7 +2077,7 @@ eval_string_with_cref(VALUE self, VALUE src, rb_cref_t *cref, VALUE file, int li
 
     block.as.captured = *VM_CFP_TO_CAPTURED_BLOCK(cfp);
     block.as.captured.self = self;
-    block.as.captured.code.iseq = CFP_ISEQ(cfp);
+    block.as.captured.code.val = rb_captured_code_of(CFP_ISEQ(cfp));
     block.type = block_type_iseq;
 
     iseq = eval_make_iseq(src, file, line, &block);

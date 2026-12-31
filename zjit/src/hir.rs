@@ -3524,7 +3524,7 @@ impl Function {
     /// Load `captured->code.iseq` from a `struct rb_captured_block *`.
     fn load_captured_code_iseq(&mut self, block: BlockId, captured: InsnId) -> InsnId {
         let offset: i32 = std::mem::offset_of!(rb_captured_block, code).try_into().unwrap();
-        self.load_field(block, captured, FieldName::code_iseq, offset, types::Iseq)
+        self.load_field(block, captured, FieldName::code_iseq, offset, types::CPtr)
     }
 
     /// Untag an ISEQ block handler into its `struct rb_captured_block *`:
@@ -3579,7 +3579,7 @@ impl Function {
             // can be moved by compaction, so bake it in as a `Const::Value` rather than a raw
             // `Const::CPtr` to let the GC mark it and update the pointer embedded in JIT code.
             let captured_iseq = self.load_captured_code_iseq(block, captured);
-            self.push_insn(block, Insn::GuardBitEquals { val: captured_iseq, expected: Const::Value(VALUE::from(block_iseq)), reason: Box::new(SideExitReason::InvokeBlockIseqChanged), state, recompile: Some(Recompile) });
+            self.push_insn(block, Insn::GuardBitEquals { val: captured_iseq, expected: Const::CPtr(unsafe { rb_cfp_code_for(block_iseq) } as *const u8), reason: Box::new(SideExitReason::InvokeBlockIseqChanged), state, recompile: Some(Recompile) });
 
             let result = self.push_insn(block, Insn::InvokeBlockIseqDirect { iseq: block_iseq, captured, args, state });
             return (block, result);
@@ -3604,8 +3604,8 @@ impl Function {
 
         let mut compare_block = dispatch_block;
         for &block_iseq in iseqs {
-            // Use `Const::Value` so that the GC updates the ISEQ pointer on compaction. See above.
-            let expected = self.push_insn(compare_block, Insn::Const { val: Const::Value(VALUE::from(block_iseq)) });
+            // Code never moves. InvokeBlockIseqDirect keeps the ISEQ alive.
+            let expected = self.push_insn(compare_block, Insn::Const { val: Const::CPtr(unsafe { rb_cfp_code_for(block_iseq) } as *const u8) });
             let iseq_matches = self.push_insn(compare_block, Insn::IsBitEqual { left: captured_iseq, right: expected });
             let direct_block = self.new_block(insn_idx);
             let miss_block = self.new_block(insn_idx);
@@ -5593,7 +5593,7 @@ impl Function {
             return Err(BmethodNonIseqProc);
         }
         let capture = unsafe { proc_block.as_.captured.as_ref() };
-        let iseq = unsafe { *capture.code.iseq.as_ref() };
+        let iseq = unsafe { rb_jit_captured_iseq(capture) };
 
         let caller_args = CallerArguments::new(&send.args, ci);
         let call = self.build_send_direct_args(&caller_args, None, iseq, false)
