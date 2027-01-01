@@ -530,6 +530,7 @@ struct rb_iseq_constant_body {
     /* Variable length code, preceded by the `opt_table`, literals and inline
      * caches in one block of the iseq heap, see iseq_code.h */
     VALUE *memo_end; /* this iseq's run of the memo table ends here */
+    char *memo_block; /* and starts here, see rb_iseq_code_block() */
     rb_code_t *iseq_encoded;
     unsigned int local_table_size;
 
@@ -850,18 +851,11 @@ rb_iseq_literal_counts(const struct rb_iseq_constant_body *body)
     return (const struct rb_iseq_literal_counts *)opt_table - 1;
 }
 
-/* The start of the code block, whose size is worked out rather than stored.
- * Valid once body->iseq_encoded is set. */
+/* The start of the code block.  Valid once body->iseq_encoded is set. */
 static inline void *
 rb_iseq_code_block(const struct rb_iseq_constant_body *body)
 {
-    int opt_num = iseq_param_opt_num(body);
-    size_t size = rb_iseq_literals_offset(body) + (opt_num > 0 ? (size_t)opt_num + 1 : 0) * sizeof(VALUE);
-    if (body->has_literals) {
-        const struct rb_iseq_literal_counts *counts = rb_iseq_literal_counts(body);
-        size += rb_iseq_literals_bytes(counts->raw_count, counts->object_count);
-    }
-    return (char *)body->memo_end - size;
+    return body->memo_block;
 }
 
 /* The object literals, which the GC marks, after the raw ones.  With none, this

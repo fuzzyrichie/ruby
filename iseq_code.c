@@ -850,6 +850,7 @@ block_publish(const rb_iseq_t *iseq, char *block, const struct block_layout *l,
     }
 
     body->memo_end = (VALUE *)(block + l->code);
+    body->memo_block = block;
     /* The word before enter's JIT slot, the first raw literal, names the iseq:
      * it is how frames get from their code to it. */
     *(VALUE *)(block + l->pool[ISEQ_LITERAL_RAW] - sizeof(VALUE)) = (VALUE)iseq;
