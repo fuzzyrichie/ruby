@@ -13489,7 +13489,7 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
               case TS_FUNCPTR: rb_raise(rb_eRuntimeError, "TS_FUNCPTR is not supported");
               default: continue;
             }
-            const VALUE *slot = rb_iseq_literal_slot(pc, op_index);
+            const VALUE *slot = rb_iseq_literal_slot((const char *)rb_iseq_jit_cell(body), pc, op_index);
             if (!slot) continue;
             const unsigned int index = (unsigned int)(slot - raw);
             if (kind <= IBF_LITERAL_BUILTIN && index >= raw_count) raw_count = index + 1;
@@ -13709,7 +13709,7 @@ ibf_load_code(const struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t bytecod
         rb_iseq_insn_write(pc, (int)insn);
         if (insn == BIN(setinstancevariable)) {
             const struct iseq_inline_iv_cache_entry *ivc =
-                (const struct iseq_inline_iv_cache_entry *)rb_iseq_operand(pc, 1);
+                (const struct iseq_inline_iv_cache_entry *)rb_iseq_operand((const char *)rb_iseq_jit_cell(load_body), pc, 1);
             const size_t index = ivc - ISEQ_IS_IVC_ENTRIES(load_body);
             if (index >= ivc_size) rb_raise(rb_eRuntimeError, "broken binary format");
             ivc_set[index] = true;

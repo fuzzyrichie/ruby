@@ -54,6 +54,9 @@ RUBY_EXTERN rb_serial_t ruby_vm_global_cvar_state;
 #define VM_REG_SP  (VM_REG_CFP->sp)
 #define VM_REG_EP  (VM_REG_CFP->ep)
 
+/* vm_exec.c keeps this in a register */
+#define GET_MEMO() (vm_memo_base_of(VM_REG_CFP))
+
 #define RESTORE_REGS() do { \
     VM_REG_CFP = ec->cfp; \
 } while (0)

@@ -3482,8 +3482,8 @@ rb_iseq_disasm_insn(VALUE ret, const rb_iseq_t *iseq, size_t pos, VALUE child)
     }
 
     for (j = 0; types[j]; j++) {
-        VALUE next = types[j + 1] ? rb_iseq_operand(pc, j + 1) : 0;
-        VALUE opstr = rb_insn_operand_intern(iseq, insn, j, rb_iseq_operand(pc, j),
+        VALUE next = types[j + 1] ? rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), pc, j + 1) : 0;
+        VALUE opstr = rb_insn_operand_intern(iseq, insn, j, rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), pc, j),
                                              len, pos, types[j + 1] ? &next : NULL,
                                              child);
         rb_str_concat(str, opstr);
@@ -3758,7 +3758,7 @@ rb_estimate_iv_count(VALUE klass, const rb_iseq_t * initialize_iseq)
         for (unsigned int pos = 0; pos < iseq_body_iseq_size(body);) {
             const rb_code_t *pc = body->iseq_encoded + pos;
             if (rb_iseq_bare_insn(pc) == BIN(setinstancevariable)) {
-                set_insert(&iv_names, (st_data_t)rb_iseq_operand(pc, 0));
+                set_insert(&iv_names, (st_data_t)rb_iseq_operand((const char *)rb_iseq_jit_cell(body), pc, 0));
             }
             pos += rb_iseq_insn_bytesize(pc);
         }
@@ -3817,7 +3817,7 @@ collect_outer_variables(const rb_iseq_t *iseq, unsigned int depth, struct rb_id_
           case BIN(getlocal):
           case BIN(getblockparam):
           case BIN(getblockparamproxy):
-            level = (unsigned int)rb_iseq_operand(pc, 1);
+            level = (unsigned int)rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), pc, 1);
             break;
           case BIN(setlocal_WC_1):
             write = true;
@@ -3833,7 +3833,7 @@ collect_outer_variables(const rb_iseq_t *iseq, unsigned int depth, struct rb_id_
           default: {
             const char *types = insn_op_types(insn);
             for (int j = 0; types[j]; j++) {
-                const rb_iseq_t *child = types[j] == TS_ISEQ ? (const rb_iseq_t *)rb_iseq_operand(pc, j) : NULL;
+                const rb_iseq_t *child = types[j] == TS_ISEQ ? (const rb_iseq_t *)rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), pc, j) : NULL;
                 // Locals of a method or class body never reach past it.
                 if (types[j] == TS_ISEQ && child &&
                     ISEQ_BODY(child)->type != ISEQ_TYPE_METHOD &&
@@ -3848,7 +3848,7 @@ collect_outer_variables(const rb_iseq_t *iseq, unsigned int depth, struct rb_id_
             const rb_iseq_t *target = iseq;
             for (unsigned int i = 0; i < level; i++) target = ISEQ_PARENT(target);
             const struct rb_iseq_constant_body *tbody = ISEQ_BODY(target);
-            unsigned int idx = (unsigned int)rb_iseq_operand(pc, 0) - (VM_ENV_DATA_SIZE - 1);
+            unsigned int idx = (unsigned int)rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), pc, 0) - (VM_ENV_DATA_SIZE - 1);
             outer_variables_add(tbl, tbody->local_table[tbody->local_table_size - idx], write);
         }
 
@@ -3920,7 +3920,7 @@ iseq_iterate_children(const rb_iseq_t *iseq, void (*iter_func)(const rb_iseq_t *
         for (j=0; types[j]; j++) {
             switch (types[j]) {
               case TS_ISEQ:
-                child = (const rb_iseq_t *)rb_iseq_operand(pc, j);
+                child = (const rb_iseq_t *)rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), pc, j);
                 if (child) {
                     if (NIL_P(rb_hash_aref(all_children, (VALUE)child))) {
                         rb_hash_aset(all_children, (VALUE)child, Qtrue);
@@ -4294,7 +4294,7 @@ iseq_data_to_ary(const rb_iseq_t *iseq)
         rb_ary_push(ary, ID2SYM(insn_syms[insn%numberof(insn_syms)]));
         for (j=0; j<len-1; j++) {
             enum ruby_insn_type_chars op_type = insn_op_type(insn, j);
-            const VALUE op = rb_iseq_operand(pc, j);
+            const VALUE op = rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), pc, j);
 
             switch (op_type) {
               case TS_OFFSET: {

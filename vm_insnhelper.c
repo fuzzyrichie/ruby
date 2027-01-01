@@ -3413,7 +3413,7 @@ vm_callee_setup_arg(rb_execution_context_t *ec, struct rb_calling_info *calling,
             if (vm_call_iseq_optimizable_p(ci, cc)) {
                 if ((ISEQ_BODY(iseq)->builtin_attrs & BUILTIN_ATTR_SINGLE_NOARG_LEAF) && ruby_vm_c_events_enabled == 0) {
                     VM_ASSERT(ISEQ_BODY(iseq)->builtin_attrs & BUILTIN_ATTR_LEAF);
-                    vm_cc_bf_set(cc, (void *)rb_iseq_operand(ISEQ_BODY(iseq)->iseq_encoded + rb_iseq_insn_bytesize(ISEQ_BODY(iseq)->iseq_encoded), 0));
+                    vm_cc_bf_set(cc, (void *)rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), ISEQ_BODY(iseq)->iseq_encoded + rb_iseq_insn_bytesize(ISEQ_BODY(iseq)->iseq_encoded), 0));
                     rbimpl_atomic_ptr_store((volatile void **)&cc->call_,
                                             (void *)(uintptr_t)vm_call_single_noarg_leaf_builtin,
                                             RBIMPL_ATOMIC_RELEASE);
@@ -7172,7 +7172,7 @@ vm_ic_update(const rb_execution_context_t *ec, const rb_iseq_t *iseq, IC ic, VAL
         unsigned int size = iseq_body_iseq_size(ISEQ_BODY(iseq));
         for (unsigned int pos = 0; pos < size;) {
             int insn = rb_iseq_bare_insn(encoded + pos);
-            if (insn == BIN(opt_getconstant_path) && (IC)rb_iseq_operand(encoded + pos, 0) == ic) {
+            if (insn == BIN(opt_getconstant_path) && (IC)rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), encoded + pos, 0) == ic) {
                 rb_yjit_constant_ic_update(iseq, ic, pos);
             }
             pos += rb_iseq_insn_bytesize(encoded + pos);

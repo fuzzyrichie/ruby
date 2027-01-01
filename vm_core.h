@@ -2192,6 +2192,13 @@ rb_cfp_code_p(const void *field)
     return ((uintptr_t)field & CFP_CODE_TAG) != 0;
 }
 
+/* What the memo operands of the code a frame of Ruby code runs count from. */
+static inline const char *
+vm_memo_base_of(const rb_control_frame_t *cfp)
+{
+    return (const char *)rb_code_jit_cell((const unsigned char *)((uintptr_t)cfp->_code & ~CFP_CODE_TAG));
+}
+
 static inline const rb_iseq_t *
 rb_cfp_field_iseq(const void *field)
 {

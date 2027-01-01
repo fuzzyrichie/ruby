@@ -22,7 +22,8 @@ INSN_ENTRY(<%= insn.name %>)
 %   end
 %   if insn.name == 'trace_opt_neq'
     /* opt_send_without_block takes the second CALL_DATA */
-    ADD_PC(ISEQ_SLOT_WIDTH);
+    ADD_PC(GET_PC()[ISEQ_OPCODE_WIDTH] == ISEQ_DISP_ESCAPE ?
+           ISEQ_DISP_WIDTH + ISEQ_DISP_ESCAPE_WIDTH : ISEQ_DISP_WIDTH);
 %   end
     DISPATCH_ORIGINAL_INSN(<%= jump_dest || insn.jump_destination %>);
     END_INSN(<%= insn.name %>);

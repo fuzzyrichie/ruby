@@ -140,7 +140,10 @@ rb_jit_insn_len_at(const rb_code_t *pc)
 VALUE
 rb_jit_get_arg(const rb_code_t *pc, int n)
 {
-    return rb_iseq_operand(pc, n);
+#if USE_YJIT || USE_ZJIT
+# error "memo operands are base relative: the JITs do not support that yet"
+#endif
+    rb_bug("rb_jit_get_arg: no JIT");
 }
 
 rb_len_t

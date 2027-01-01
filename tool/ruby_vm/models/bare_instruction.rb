@@ -95,12 +95,14 @@ class RubyVM::BareInstruction
              when 'rb_num_t', 'lindex_t' then 'rb_code_num'
              when 'OFFSET' then 'rb_code_sint'
              when 'VALUE', 'ISEQ' then 'rb_code_value'
-             when 'IC', 'IVC', 'ICVARC', 'CALL_DATA', 'JIT_CELL' then 'rb_code_ref'
+             when 'IC', 'IVC', 'ICVARC', 'CALL_DATA' then 'rb_code_ref'
+             when 'JIT_CELL' then 'rb_code_cell'
              when 'CALL_SHAPE' then 'rb_code_shape'
              when 'CDHASH', 'ID', 'RB_BUILTIN', 'rb_insn_func_t' then 'rb_code_literal'
              else raise "no decoder for operand type #{ope[:type]}"
              end
-    "(#{ope[:type]})#{reader}#{'_narrow' if narrow}(&#{cursor})"
+    memo = ', GET_MEMO()' if %w[rb_code_value rb_code_ref rb_code_literal].include?(reader)
+    "(#{ope[:type]})#{reader}#{'_narrow' if narrow}(&#{cursor}#{memo})"
   end
 
   def cast_to_VALUE var, expr = var[:name]

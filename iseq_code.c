@@ -384,6 +384,7 @@ rb_vm_encoded_insn_data_table_init(void)
 #endif
 }
 
+/* Bytes of an operand which is not escaped. */
 static inline unsigned int
 operand_width(char type)
 {
@@ -395,9 +396,44 @@ operand_width(char type)
         return ISEQ_WORD_WIDTH;
       case TS_SHAPE:
         return ISEQ_SHAPE_WIDTH;
-      default:
+      case TS_JITCELL:
         return ISEQ_SLOT_WIDTH;
+      default:
+        return ISEQ_DISP_WIDTH;
     }
+}
+
+/* What the escape of an operand adds. */
+static inline unsigned int
+escape_width(char type)
+{
+    return type == TS_NUM || type == TS_LINDEX || type == TS_OFFSET ?
+        ISEQ_ESCAPE_WIDTH : ISEQ_DISP_ESCAPE_WIDTH;
+}
+
+/* Length of the operand of the given type starting at p. */
+static inline unsigned int
+operand_len(const rb_code_t *p, char type)
+{
+    const unsigned int width = operand_width(type);
+    bool escaped;
+
+    switch (type) {
+      case TS_SHAPE:
+      case TS_JITCELL:
+        escaped = false;
+        break;
+      case TS_NUM:
+      case TS_LINDEX:
+        escaped = p[0] == UINT8_MAX;
+        break;
+      case TS_OFFSET:
+        escaped = p[0] == UINT8_MAX && p[1] == UINT8_MAX;
+        break;
+      default:
+        escaped = p[0] == ISEQ_DISP_ESCAPE;
+    }
+    return escaped ? width + escape_width(type) : width;
 }
 
 /* wide says whether any operand is escaped */
@@ -422,9 +458,8 @@ rb_iseq_insn_write(rb_code_t *pc, int insn)
     const rb_code_t *p = pc + ISEQ_OPCODE_WIDTH;
 
     for (int i = 0; types[i]; i++) {
-        const unsigned int width = operand_width(types[i]);
-        const unsigned int len = rb_code_operand_len(p, width);
-        if (len != width) wide = 1;
+        const unsigned int len = operand_len(p, types[i]);
+        if (len != operand_width(types[i])) wide = 1;
         p += len;
     }
 #endif
@@ -438,7 +473,7 @@ rb_iseq_insn_bytesize_as(const rb_code_t *pc, int insn)
     const rb_code_t *p = pc + ISEQ_OPCODE_WIDTH;
 
     for (int i = 0; types[i]; i++) {
-        p += rb_code_operand_len(p, operand_width(types[i]));
+        p += operand_len(p, types[i]);
     }
     return (unsigned int)(p - pc);
 }
@@ -450,23 +485,26 @@ rb_iseq_insn_bytesize(const rb_code_t *pc)
 }
 
 const VALUE *
-rb_iseq_literal_slot(const rb_code_t *pc, int n)
+rb_iseq_literal_slot(const char *memo, const rb_code_t *pc, int n)
 {
     const char *types = insn_op_types(rb_iseq_bare_insn(pc));
     const rb_code_t *p = pc + ISEQ_OPCODE_WIDTH;
 
     for (int i = 0; i < n; i++) {
-        p += rb_code_operand_len(p, operand_width(types[i]));
+        p += operand_len(p, types[i]);
     }
 
-    uint32_t v = rb_code_slot(&p);
+    if (types[n] == TS_JITCELL) return rb_code_cell(&p);
+
+    int64_t v = rb_code_disp(&p);
     if (types[n] == TS_VALUE || types[n] == TS_ISEQ) {
         if (v & 1) return NULL; /* inline special constant */
         v >>= 1;
     }
-    return (const VALUE *)rb_vm_memo_base + v;
+    return rb_code_memo_ref(memo, v);
 }
 
+/* Only enter's JIT slot is an absolute slot number. */
 void
 rb_iseq_code_relocate(rb_code_t *pc, int insn, int64_t delta)
 {
@@ -474,30 +512,24 @@ rb_iseq_code_relocate(rb_code_t *pc, int insn, int64_t delta)
     rb_code_t *p = pc + ISEQ_OPCODE_WIDTH;
 
     for (int i = 0; types[i]; i++) {
-        const unsigned int width = operand_width(types[i]);
-        if (width == ISEQ_SLOT_WIDTH) {
+        if (types[i] == TS_JITCELL) {
             uint32_t v;
             memcpy(&v, p, sizeof(v));
-            if (types[i] == TS_VALUE || types[i] == TS_ISEQ) {
-                if (!(v & 1)) v += (uint32_t)(delta * 2);
-            }
-            else {
-                v += (uint32_t)delta;
-            }
+            v += (uint32_t)delta;
             memcpy(p, &v, sizeof(v));
         }
-        p += rb_code_operand_len(p, width);
+        p += operand_len(p, types[i]);
     }
 }
 
 VALUE
-rb_iseq_operand(const rb_code_t *pc, int n)
+rb_iseq_operand(const char *memo, const rb_code_t *pc, int n)
 {
     const char *types = insn_op_types(rb_iseq_bare_insn(pc));
     const rb_code_t *p = pc + ISEQ_OPCODE_WIDTH;
 
     for (int i = 0; i < n; i++) {
-        p += rb_code_operand_len(p, operand_width(types[i]));
+        p += operand_len(p, types[i]);
     }
 
     switch (types[n]) {
@@ -505,18 +537,19 @@ rb_iseq_operand(const rb_code_t *pc, int n)
         return (VALUE)rb_code_sint(&p);
       case TS_VALUE:
       case TS_ISEQ:
-        return rb_code_value(&p);
+        return rb_code_value(&p, memo);
       case TS_CDHASH:
       case TS_ID:
       case TS_BUILTIN:
       case TS_FUNCPTR:
-        return rb_code_literal(&p);
+        return rb_code_literal(&p, memo);
       case TS_IC:
       case TS_IVC:
       case TS_ICVARC:
-      case TS_JITCELL:
       case TS_CALLDATA:
-        return (VALUE)rb_code_ref(&p);
+        return (VALUE)rb_code_ref(&p, memo);
+      case TS_JITCELL:
+        return (VALUE)rb_code_cell(&p);
       case TS_SHAPE:
         return (VALUE)rb_code_shape(&p);
       case TS_NUM:
@@ -531,11 +564,13 @@ rb_iseq_operand(const rb_code_t *pc, int n)
 
 /*
  * Code is written as instructions are added.  What is not known yet is noted
- * as a fixup and patched in afterwards: memo slot numbers, which have a fixed
- * width, and jump distances, for which a word is reserved.
+ * as a fixup and patched in afterwards: memo slots, for which a byte is
+ * reserved, and jump distances, for which a word is.  Those which turn out not
+ * to fit get an escape, moving the code after them.
  */
 enum fixup_kind {
     FIXUP_TARGET,       /* v is an instruction index */
+    FIXUP_CELL,         /* enter's JIT slot: v is a raw literal slot */
     FIXUP_RAW,          /* v is a raw literal slot */
     FIXUP_OBJECT,       /* v is an object literal slot */
     FIXUP_OBJECT_VALUE, /* the same, for a VALUE operand */
@@ -549,7 +584,7 @@ struct builder_fixup {
     unsigned int insn; /* index of the instruction it belongs to */
     uint16_t insn_id;
     uint8_t kind;
-    uint8_t wide;      /* a jump which needs an escape */
+    uint8_t wide;      /* needs an escape */
 };
 
 struct literal_pool {
@@ -632,15 +667,24 @@ rb_iseq_builder_free(struct rb_iseq_builder *b, VALUE *tmpbuf)
     rb_free_tmp_buffer(tmpbuf);
 }
 
-/* Write v in exactly width bytes: the base width, or that plus an escape. */
+/* Write v as an operand of the given type, escaped or not. */
 static inline void
-write_operand(rb_code_t *p, uint64_t v, unsigned int base_width, unsigned int width)
+write_operand(rb_code_t *p, uint64_t v, char type, bool escaped)
 {
-    if (width != base_width) {
-        memset(p, 0xff, base_width);
-        memcpy(p + base_width, &v, sizeof(v));
+    const unsigned int base_width = operand_width(type);
+
+    if (escaped) {
+        if (base_width == ISEQ_DISP_WIDTH && escape_width(type) == ISEQ_DISP_ESCAPE_WIDTH) {
+            const uint32_t w = (uint32_t)v;
+            p[0] = ISEQ_DISP_ESCAPE;
+            memcpy(p + base_width, &w, sizeof(w));
+        }
+        else {
+            memset(p, 0xff, base_width);
+            memcpy(p + base_width, &v, sizeof(v));
+        }
     }
-    else if (base_width == ISEQ_NUM_WIDTH) {
+    else if (base_width == ISEQ_NUM_WIDTH) { /* or a displacement */
         p[0] = (rb_code_t)v;
     }
     else if (base_width == ISEQ_SLOT_WIDTH) {
@@ -665,36 +709,46 @@ rb_iseq_builder_insn(struct rb_iseq_builder *b, int insn)
     b->code_size += ISEQ_OPCODE_WIDTH;
 }
 
-/* The width the type of the next operand calls for. */
-static inline unsigned int
-next_width(struct rb_iseq_builder *b)
+/* The type of the next operand. */
+static inline char
+next_type(struct rb_iseq_builder *b)
 {
-    return operand_width(b->types[b->operand_index++]);
+    return b->types[b->operand_index++];
 }
 
-/* The width needed by an operand of the given base width to hold v. */
+/* The width needed by an operand of the given type to hold v. */
 static inline unsigned int
-needed_width(uint64_t v, unsigned int base_width, bool is_signed)
+needed_width(uint64_t v, char type)
 {
-    if (is_signed) {
-        const int64_t s = (int64_t)v;
-        return s >= INT16_MIN && s <= INT16_MAX && s != -1 ? base_width : base_width + ISEQ_ESCAPE_WIDTH;
+    const unsigned int base_width = operand_width(type);
+    const int64_t s = (int64_t)v;
+    bool fits;
+
+    switch (type) {
+      case TS_NUM:
+      case TS_LINDEX:
+        fits = v < UINT8_MAX;
+        break;
+      case TS_OFFSET:
+        fits = s >= INT16_MIN && s <= INT16_MAX && s != -1;
+        break;
+      default: /* a memo operand */
+        fits = s > INT8_MIN && s <= INT8_MAX;
     }
-    if (base_width == ISEQ_SLOT_WIDTH) return base_width;
-    const uint64_t escape = base_width == ISEQ_NUM_WIDTH ? UINT8_MAX : UINT16_MAX;
-    return v < escape ? base_width : base_width + ISEQ_ESCAPE_WIDTH;
+    return fits ? base_width : base_width + escape_width(type);
 }
 
 /* An operand whose value is already known. */
 static inline void
-builder_number(struct rb_iseq_builder *b, uint64_t v, bool is_signed)
+builder_number(struct rb_iseq_builder *b, uint64_t v)
 {
-    const unsigned int base_width = next_width(b);
-    const unsigned int width = needed_width(v, base_width, is_signed);
+    const char type = next_type(b);
+    const unsigned int base_width = operand_width(type);
+    const unsigned int width = needed_width(v, type);
     if (UNLIKELY(width != base_width)) {
         write_opcode(b->code + b->insn_pos[b->insn_count - 1], b->insn_id, 1);
     }
-    write_operand(b->code + b->code_size, v, base_width, width);
+    write_operand(b->code + b->code_size, v, type, width != base_width);
     b->code_size += width;
 }
 
@@ -702,8 +756,9 @@ static inline void
 builder_fixup(struct rb_iseq_builder *b, enum fixup_kind kind, unsigned int v)
 {
     RUBY_ASSERT(b->fixup_count < b->max_operands);
-    const unsigned int width = next_width(b);
-    RUBY_ASSERT(width == (kind == FIXUP_TARGET ? ISEQ_WORD_WIDTH : ISEQ_SLOT_WIDTH));
+    const unsigned int width = operand_width(next_type(b));
+    RUBY_ASSERT(width == (kind == FIXUP_TARGET ? ISEQ_WORD_WIDTH :
+                          kind == FIXUP_CELL ? ISEQ_SLOT_WIDTH : ISEQ_DISP_WIDTH));
     b->fixups[b->fixup_count++] = (struct builder_fixup){
         .at = b->code_size, .v = v, .insn = b->insn_count - 1, .insn_id = b->insn_id, .kind = kind,
     };
@@ -713,7 +768,7 @@ builder_fixup(struct rb_iseq_builder *b, enum fixup_kind kind, unsigned int v)
 void
 rb_iseq_builder_shape(struct rb_iseq_builder *b)
 {
-    const unsigned int width = next_width(b);
+    const unsigned int width = operand_width(next_type(b));
     memset(b->code + b->code_size, 0, width); /* for rb_iseq_shape_sync() */
     b->code_size += width;
 }
@@ -721,13 +776,13 @@ rb_iseq_builder_shape(struct rb_iseq_builder *b)
 void
 rb_iseq_builder_uint(struct rb_iseq_builder *b, uint64_t v)
 {
-    builder_number(b, v, false);
+    builder_number(b, v);
 }
 
 void
 rb_iseq_builder_offset(struct rb_iseq_builder *b, int64_t bytes)
 {
-    builder_number(b, (uint64_t)bytes, true);
+    builder_number(b, (uint64_t)bytes);
 }
 
 void
@@ -780,7 +835,8 @@ pool_add(struct literal_pool *pool, uintptr_t key, VALUE value)
 void
 rb_iseq_builder_literal(struct rb_iseq_builder *b, enum rb_iseq_literal_kind kind, uintptr_t key, VALUE value)
 {
-    builder_fixup(b, kind == ISEQ_LITERAL_OBJECT ? FIXUP_OBJECT : FIXUP_RAW,
+    builder_fixup(b, kind == ISEQ_LITERAL_OBJECT ? FIXUP_OBJECT :
+                  b->types[b->operand_index] == TS_JITCELL ? FIXUP_CELL : FIXUP_RAW,
                   pool_add(&b->pools[kind], key, value));
 }
 
@@ -792,15 +848,14 @@ static bool
 inline_value_p(VALUE v)
 {
     const SIGNED_VALUE s = (SIGNED_VALUE)v;
-    /* -1 would encode as the escape */
-    return SPECIAL_CONST_P(v) && !SYMBOL_P(v) && s >= INT16_MIN / 2 && s <= INT16_MAX / 2 && s != -1;
+    return SPECIAL_CONST_P(v) && !SYMBOL_P(v) && s >= INT16_MIN / 2 && s <= INT16_MAX / 2;
 }
 
 void
 rb_iseq_builder_value(struct rb_iseq_builder *b, uintptr_t key, VALUE value)
 {
     if (inline_value_p(value)) {
-        builder_number(b, (uint32_t)(((uint64_t)value << 1) | 1), false);
+        builder_number(b, ((uint64_t)value << 1) | 1);
     }
     else {
         builder_fixup(b, FIXUP_OBJECT_VALUE, pool_add(&b->pools[ISEQ_LITERAL_OBJECT], key, value));
@@ -890,16 +945,59 @@ rb_iseq_code_restore(const rb_iseq_t *iseq,
     block_publish(iseq, block, &l, raw_count, object_count, insns);
 }
 
+/* Bytes reserved for a fixup, and what escaping it adds. */
+static inline unsigned int
+fixup_width(const struct builder_fixup *fixup)
+{
+    return fixup->kind == FIXUP_TARGET ? ISEQ_WORD_WIDTH :
+        fixup->kind == FIXUP_CELL ? ISEQ_SLOT_WIDTH : ISEQ_DISP_WIDTH;
+}
+
+static inline unsigned int
+fixup_extra(const struct builder_fixup *fixup)
+{
+    return fixup->kind == FIXUP_TARGET ? ISEQ_ESCAPE_WIDTH : ISEQ_DISP_ESCAPE_WIDTH;
+}
+
+/* What goes in a memo operand: slots from the JIT slot, which is the first raw
+ * literal.  A VALUE operand also says that it is not inline. */
+static inline int64_t
+fixup_disp(const struct rb_iseq_builder *b, const struct builder_fixup *fixup)
+{
+    size_t offset = 0;
+
+    switch ((enum fixup_kind)fixup->kind) {
+      case FIXUP_RAW:
+        offset = b->pool_offset[ISEQ_LITERAL_RAW] + fixup->v * sizeof(VALUE);
+        break;
+      case FIXUP_OBJECT:
+      case FIXUP_OBJECT_VALUE:
+        offset = b->pool_offset[ISEQ_LITERAL_OBJECT] + fixup->v * sizeof(VALUE);
+        break;
+      case FIXUP_CALL_DATA:
+        offset = b->call_data_offset + fixup->v * sizeof(struct rb_call_data);
+        break;
+      case FIXUP_IS_ENTRY:
+        offset = b->is_entries_offset + fixup->v;
+        break;
+      case FIXUP_TARGET:
+      case FIXUP_CELL:
+        rb_bug("not a memo operand");
+    }
+    const int64_t disp = ((int64_t)offset - (int64_t)b->pool_offset[ISEQ_LITERAL_RAW]) / (int64_t)sizeof(VALUE);
+    return fixup->kind == FIXUP_OBJECT_VALUE ? disp * 2 : disp;
+}
+
 /*
- * Give an escape to every jump too far for a word.  Widening one moves things
- * further apart, so this repeats until none is added, and then moves the code
- * once.
+ * Make room for the escapes.  Those of memo operands are known; a jump too far
+ * for a word gets one too, and widening it moves things further apart, so this
+ * repeats until none is added, and then moves the code once.
  */
 static void
-widen_jumps(struct rb_iseq_builder *b)
+widen_operands(struct rb_iseq_builder *b)
 {
     unsigned int *const shift = b->shift; /* how far each instruction moves */
-    unsigned int count = 0;
+    unsigned int total;
     bool grew;
 
     do {
@@ -907,9 +1005,10 @@ widen_jumps(struct rb_iseq_builder *b)
         for (unsigned int i = 0; i <= b->insn_count; i++) {
             shift[i] = moved;
             for (; f < b->fixup_count && b->fixups[f].insn == i; f++) {
-                if (b->fixups[f].wide) moved += ISEQ_ESCAPE_WIDTH;
+                if (b->fixups[f].wide) moved += fixup_extra(&b->fixups[f]);
             }
         }
+        total = moved;
 
         grew = false;
         for (f = 0; f < b->fixup_count; f++) {
@@ -917,34 +1016,33 @@ widen_jumps(struct rb_iseq_builder *b)
             if (fixup->kind != FIXUP_TARGET || fixup->wide) continue;
             const int64_t distance = (int64_t)(b->insn_pos[fixup->v] + shift[fixup->v]) -
                 (int64_t)(b->insn_pos[fixup->insn + 1] + shift[fixup->insn + 1]);
-            if (needed_width((uint64_t)distance, ISEQ_WORD_WIDTH, true) != ISEQ_WORD_WIDTH) {
+            if (needed_width((uint64_t)distance, TS_OFFSET) != ISEQ_WORD_WIDTH) {
                 fixup->wide = 1;
-                count++;
                 grew = true;
             }
         }
     } while (grew);
 
-    if (!count) return;
+    if (!total) return;
 
     /* open the gaps from the end, then move what is noted about the code */
-    unsigned int end = b->code_size, ahead = count;
+    unsigned int end = b->code_size, ahead = total;
     for (unsigned int f = b->fixup_count; f-- > 0;) {
         if (!b->fixups[f].wide) continue;
-        const unsigned int tail = b->fixups[f].at + ISEQ_WORD_WIDTH;
-        memmove(b->code + tail + ahead * ISEQ_ESCAPE_WIDTH, b->code + tail, end - tail);
+        const unsigned int tail = b->fixups[f].at + fixup_width(&b->fixups[f]);
+        memmove(b->code + tail + ahead, b->code + tail, end - tail);
         end = tail;
-        ahead--;
+        ahead -= fixup_extra(&b->fixups[f]);
     }
     unsigned int moved = 0;
     for (unsigned int f = 0; f < b->fixup_count; f++) {
         b->fixups[f].at += moved;
-        if (b->fixups[f].wide) moved += ISEQ_ESCAPE_WIDTH;
+        if (b->fixups[f].wide) moved += fixup_extra(&b->fixups[f]);
     }
     for (unsigned int i = 0; i <= b->insn_count; i++) {
         b->insn_pos[i] += shift[i];
     }
-    b->code_size += moved;
+    b->code_size += total;
 }
 
 unsigned int
@@ -958,9 +1056,20 @@ rb_iseq_builder_layout(struct rb_iseq_builder *b, const struct rb_iseq_constant_
     b->pool_offset[1] = l.pool[1];
     b->prefix_size = l.code;
 
+    bool escapes = false;
+    for (unsigned int i = 0; i < b->fixup_count; i++) {
+        struct builder_fixup *fixup = &b->fixups[i];
+        if (fixup->kind == FIXUP_TARGET || fixup->kind == FIXUP_CELL) continue;
+        const char type = fixup->kind == FIXUP_OBJECT_VALUE ? TS_VALUE : TS_ID;
+        if (needed_width((uint64_t)fixup_disp(b, fixup), type) != ISEQ_DISP_WIDTH) {
+            fixup->wide = 1;
+            escapes = true;
+        }
+    }
+
     b->insn_pos[b->insn_count] = b->code_size;
     /* in a smaller method no jump can be too far */
-    if (UNLIKELY(b->code_size >= INT16_MAX)) widen_jumps(b);
+    if (UNLIKELY(escapes || b->code_size >= INT16_MAX)) widen_operands(b);
 
     return b->code_size;
 }
@@ -981,38 +1090,28 @@ rb_iseq_builder_finish(struct rb_iseq_builder *b, const rb_iseq_t *iseq)
     rb_code_t *code = rb_segment_alloc(ISEQ_SEGMENT_CODE, b->code_size);
     const uint64_t memo_index = (uint64_t)(block - rb_vm_memo_base) / sizeof(VALUE);
 
-    /* the memo slot at this offset of the block */
-#define SLOT(offset) (memo_index + (offset) / sizeof(VALUE))
     for (unsigned int i = 0; i < b->fixup_count; i++) {
         const struct builder_fixup *fixup = &b->fixups[i];
         rb_code_t *const p = b->code + fixup->at;
-        uint64_t v = 0;
 
+        if (fixup->wide) write_opcode(b->code + b->insn_pos[fixup->insn], fixup->insn_id, 1);
         switch ((enum fixup_kind)fixup->kind) {
           case FIXUP_TARGET:
-            v = (uint64_t)((int64_t)b->insn_pos[fixup->v] - (int64_t)b->insn_pos[fixup->insn + 1]);
-            if (fixup->wide) write_opcode(b->code + b->insn_pos[fixup->insn], fixup->insn_id, 1);
-            write_operand(p, v, ISEQ_WORD_WIDTH, ISEQ_WORD_WIDTH + (fixup->wide ? ISEQ_ESCAPE_WIDTH : 0));
-            continue;
-          case FIXUP_RAW:
-            v = SLOT(b->pool_offset[ISEQ_LITERAL_RAW] + fixup->v * sizeof(VALUE));
+            write_operand(p, (uint64_t)((int64_t)b->insn_pos[fixup->v] - (int64_t)b->insn_pos[fixup->insn + 1]),
+                          TS_OFFSET, fixup->wide);
             break;
-          case FIXUP_OBJECT:
-            v = SLOT(b->pool_offset[ISEQ_LITERAL_OBJECT] + fixup->v * sizeof(VALUE));
+          case FIXUP_CELL:
+            /* the memo base: rb_iseq_jit_cell() and the other operands rely on it */
+            RUBY_ASSERT(fixup->v == 0);
+            write_operand(p, memo_index + b->pool_offset[ISEQ_LITERAL_RAW] / sizeof(VALUE), TS_JITCELL, false);
             break;
           case FIXUP_OBJECT_VALUE:
-            v = SLOT(b->pool_offset[ISEQ_LITERAL_OBJECT] + fixup->v * sizeof(VALUE)) << 1;
+            write_operand(p, (uint64_t)fixup_disp(b, fixup), TS_VALUE, fixup->wide);
             break;
-          case FIXUP_CALL_DATA:
-            v = SLOT(b->call_data_offset + fixup->v * sizeof(struct rb_call_data));
-            break;
-          case FIXUP_IS_ENTRY:
-            v = SLOT(b->is_entries_offset + fixup->v);
-            break;
+          default:
+            write_operand(p, (uint64_t)fixup_disp(b, fixup), TS_ID, fixup->wide);
         }
-        write_operand(p, v, ISEQ_SLOT_WIDTH, ISEQ_SLOT_WIDTH);
     }
-#undef SLOT
     memcpy(code, b->code, b->code_size);
 
     for (int i = 0; i < 2; i++) {

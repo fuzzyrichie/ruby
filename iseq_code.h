@@ -138,7 +138,12 @@ int64_t rb_iseq_memo_index(const struct rb_iseq_constant_body *body);
 /* Widths of the operand classes, and what an escape adds. */
 #define ISEQ_NUM_WIDTH 1u
 #define ISEQ_WORD_WIDTH 2u
-#define ISEQ_SLOT_WIDTH 4u /* memo operands, never escaped */
+#define ISEQ_SLOT_WIDTH 4u /* enter's JIT slot, an absolute memo slot number */
+/* Every other memo operand counts slots from enter's JIT slot, in one signed
+ * byte: the memo base.  -128 is the escape, which four bytes follow. */
+#define ISEQ_DISP_WIDTH 1u
+#define ISEQ_DISP_ESCAPE 0x80
+#define ISEQ_DISP_ESCAPE_WIDTH 4u
 #define ISEQ_ESCAPE_WIDTH 8u
 
 /* Keeps the test for an escape a branch.  As a conditional select, the next PC
@@ -251,15 +256,6 @@ rb_code_word_narrow(const rb_code_t **ptr)
 # define rb_code_word_narrow(ptr) rb_code_word(ptr)
 #endif
 
-/* Length of the operand of the given width starting at p. */
-static inline unsigned int
-rb_code_operand_len(const rb_code_t *p, unsigned int width)
-{
-    bool escaped = width < ISEQ_SLOT_WIDTH &&
-        p[0] == UINT8_MAX && (width == ISEQ_NUM_WIDTH || p[1] == UINT8_MAX);
-    return escaped ? width + ISEQ_ESCAPE_WIDTH : width;
-}
-
 /* A signed two byte operand, so that decoding it is a sign extension.  All
  * ones is the escape, which makes -1 one of the values needing it. */
 /* enter's CALL_SHAPE: fixed width, filled in when the code is published */
@@ -303,28 +299,62 @@ rb_code_slot(const rb_code_t **ptr)
     return v;
 }
 
-static ALWAYS_INLINE(void *rb_code_ref(const rb_code_t **ptr));
+static ALWAYS_INLINE(void *rb_code_cell(const rb_code_t **ptr));
 static inline void *
-rb_code_ref(const rb_code_t **ptr)
+rb_code_cell(const rb_code_t **ptr)
 {
     return rb_vm_memo_base + (size_t)rb_code_slot(ptr) * sizeof(VALUE);
 }
 
-static ALWAYS_INLINE(VALUE rb_code_literal(const rb_code_t **ptr));
-static inline VALUE
-rb_code_literal(const rb_code_t **ptr)
+static ALWAYS_INLINE(int64_t rb_code_disp(const rb_code_t **ptr));
+static inline int64_t
+rb_code_disp(const rb_code_t **ptr)
 {
-    return *(const VALUE *)rb_code_ref(ptr);
+    const rb_code_t *p = *ptr;
+
+    if (LIKELY(p[0] != ISEQ_DISP_ESCAPE)) {
+        *ptr = p + ISEQ_DISP_WIDTH;
+        return (int8_t)p[0];
+    }
+    else {
+        ISEQ_KEEP_BRANCH();
+        int32_t v;
+        ISEQ_LOAD(v, p + ISEQ_DISP_WIDTH);
+        *ptr = p + ISEQ_DISP_WIDTH + ISEQ_DISP_ESCAPE_WIDTH;
+        return v;
+    }
 }
 
-static ALWAYS_INLINE(VALUE rb_code_value(const rb_code_t **ptr));
-static inline VALUE
-rb_code_value(const rb_code_t **ptr)
+static ALWAYS_INLINE(int64_t rb_code_disp_narrow(const rb_code_t **ptr));
+static inline int64_t
+rb_code_disp_narrow(const rb_code_t **ptr)
 {
-    uint32_t v = rb_code_slot(ptr);
-    if (v & 1) return (VALUE)(SIGNED_VALUE)((int32_t)v >> 1);
-    return *(const VALUE *)(rb_vm_memo_base + (size_t)(v >> 1) * sizeof(VALUE));
+    const rb_code_t *p = *ptr;
+    VM_ASSERT(p[0] != ISEQ_DISP_ESCAPE);
+    *ptr = p + ISEQ_DISP_WIDTH;
+    return (int8_t)p[0];
 }
+
+static inline void *
+rb_code_memo_ref(const char *memo, int64_t disp)
+{
+    return (void *)(memo + disp * (int64_t)sizeof(VALUE));
+}
+
+static inline VALUE
+rb_code_memo_value(const char *memo, int64_t v)
+{
+    if (v & 1) return (VALUE)(SIGNED_VALUE)(v >> 1);
+    return *(const VALUE *)rb_code_memo_ref(memo, v >> 1);
+}
+
+#define rb_code_ref(ptr, memo) rb_code_memo_ref(memo, rb_code_disp(ptr))
+#define rb_code_ref_narrow(ptr, memo) rb_code_memo_ref(memo, rb_code_disp_narrow(ptr))
+#define rb_code_literal(ptr, memo) (*(const VALUE *)rb_code_ref(ptr, memo))
+#define rb_code_literal_narrow(ptr, memo) (*(const VALUE *)rb_code_ref_narrow(ptr, memo))
+#define rb_code_value(ptr, memo) rb_code_memo_value(memo, rb_code_disp(ptr))
+#define rb_code_value_narrow(ptr, memo) rb_code_memo_value(memo, rb_code_disp_narrow(ptr))
+#define rb_code_cell_narrow(ptr) rb_code_cell(ptr)
 
 static ALWAYS_INLINE(int64_t rb_code_sint_narrow(const rb_code_t **ptr));
 static inline int64_t
@@ -333,9 +363,6 @@ rb_code_sint_narrow(const rb_code_t **ptr)
     return (int16_t)rb_code_word_narrow(ptr);
 }
 
-#define rb_code_ref_narrow(ptr) rb_code_ref(ptr)
-#define rb_code_literal_narrow(ptr) rb_code_literal(ptr)
-#define rb_code_value_narrow(ptr) rb_code_value(ptr)
 #define rb_code_shape_narrow(ptr) rb_code_shape(ptr)
 
 /* Length in bytes of the instruction at pc. */
@@ -344,7 +371,7 @@ unsigned int rb_iseq_insn_bytesize(const rb_code_t *pc);
 unsigned int rb_iseq_insn_bytesize_as(const rb_code_t *pc, int insn);
 /* The literal slot operand n refers to, NULL for an inline special constant.
  * n must be a VALUE, ISEQ, CDHASH, ID, builtin or funcptr operand. */
-const VALUE *rb_iseq_literal_slot(const rb_code_t *pc, int n);
+const VALUE *rb_iseq_literal_slot(const char *memo, const rb_code_t *pc, int n);
 /* The first raw literal slot; they end where the object literals begin. */
 const VALUE *rb_iseq_raw_literals(const struct rb_iseq_constant_body *body);
 /* Allocate a code block around already encoded code, setting body->iseq_encoded.
@@ -354,7 +381,7 @@ void rb_iseq_code_restore(const rb_iseq_t *iseq,
                           const VALUE *objects, unsigned int object_count,
                           const void *code, unsigned int code_size);
 /* Operand n of the instruction at pc, as the value the instruction sees. */
-VALUE rb_iseq_operand(const rb_code_t *pc, int n);
+VALUE rb_iseq_operand(const char *memo, const rb_code_t *pc, int n);
 
 /* The bare instruction at pc, whether or not it is traced. */
 static inline int
