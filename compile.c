@@ -2666,45 +2666,36 @@ struct branch_coverage_site {
     long data;
 };
 
-/* Number the distinct callinfos of the call sites, in order of first use.  map
- * gets the number for each site and cis needs room for one per site. */
-static unsigned int
-dedup_call_data(LINK_ANCHOR *const anchor, unsigned int *map, VALUE *cis)
-{
-    st_table *index = NULL; /* only once there are many */
-    unsigned int sites = 0, count = 0;
+/* The distinct callinfos of an iseq, in order of first use.  Callinfos are
+ * interned, so comparing pointers will do. */
+struct call_data_set {
+    VALUE *cis;
+    unsigned int count;
+    st_table *index; /* only once there are many */
+};
 
-    for (const LINK_ELEMENT *list = FIRST_ELEMENT(anchor); list; list = list->next) {
-        if (!IS_INSN(list)) continue;
-        const INSN *iobj = (const INSN *)list;
-        const char *types = insn_op_types(iobj->insn_id);
-        for (int j = 0; types[j]; j++) {
-            if (types[j] != TS_CALLDATA) continue;
-            const VALUE ci = OPERAND_AT(iobj, j);
-            unsigned int n = count;
-            if (index) {
-                st_data_t found;
-                if (st_lookup(index, (st_data_t)ci, &found)) n = (unsigned int)found;
-            }
-            else {
-                for (n = 0; n < count && cis[n] != ci; n++);
-            }
-            if (n == count) {
-                cis[count++] = ci;
-                if (index) {
-                    st_insert(index, (st_data_t)ci, n);
-                }
-                else if (count > 16) {
-                    index = st_init_numtable();
-                    for (unsigned int k = 0; k < count; k++) st_insert(index, (st_data_t)cis[k], k);
-                }
-            }
-            map[sites++] = n;
-        }
+static unsigned int
+call_data_index(struct call_data_set *set, VALUE ci)
+{
+    unsigned int n = set->count;
+    if (set->index) {
+        st_data_t found;
+        if (st_lookup(set->index, (st_data_t)ci, &found)) return (unsigned int)found;
+    }
+    else {
+        for (n = 0; n < set->count && set->cis[n] != ci; n++);
+        if (n < set->count) return n;
     }
 
-    if (index) st_free_table(index);
-    return count;
+    set->cis[set->count++] = ci;
+    if (set->index) {
+        st_insert(set->index, (st_data_t)ci, n);
+    }
+    else if (set->count > 16) {
+        set->index = st_init_numtable();
+        for (unsigned int k = 0; k < set->count; k++) st_insert(set->index, (st_data_t)set->cis[k], k);
+    }
+    return n;
 }
 
 /**
@@ -2749,6 +2740,9 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     unsigned int coverage_site_count = 0;
     VALUE coverage_buf = 0;
     struct branch_coverage_site *branch_sites = NULL;
+    VALUE labels_buf;
+    LABEL **labels = ALLOCV_N(LABEL *, labels_buf, ISEQ_COMPILE_DATA(iseq)->label_no);
+    unsigned int label_count = 0;
     for (list = FIRST_ELEMENT(anchor); list; list = list->next) {
         switch (list->type) {
           case ISEQ_ELEMENT_INSN:
@@ -2790,6 +2784,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
             {
                 LABEL *lobj = (LABEL *)list;
                 lobj->position = insn_num;
+                labels[label_count++] = lobj;
                 if (lobj->sp != sp) {
                     VALUE path = rb_iseq_path(iseq);
                     debugs("%.*s: sp inconsistency found but ignored (" LABEL_FORMAT " sp: %d, calculated sp: %d)\n",
@@ -2841,15 +2836,13 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     unsigned int node_ids_size = 0;
     int prev_node_id = 0;
     /* Call sites with the same callinfo share their call data, and with it the
-     * call cache.  Callinfos are interned, so comparing pointers will do. */
-    const unsigned int cd_site_count = ISEQ_COMPILE_DATA(iseq)->ci_size;
-    VALUE cd_map_buf, cd_cis_buf;
-    unsigned int *cd_map = ALLOCV_N(unsigned int, cd_map_buf, cd_site_count + 1);
-    VALUE *cd_cis = ALLOCV_N(VALUE, cd_cis_buf, cd_site_count + 1);
-    const unsigned int cd_count = dedup_call_data(anchor, cd_map, cd_cis);
-    ISEQ_COMPILE_DATA(iseq)->ci_size = cd_count;
+     * call cache.  How many there are is known once the code is written. */
+    VALUE cd_cis_buf;
+    struct call_data_set cds = {
+        .cis = ALLOCV_N(VALUE, cd_cis_buf, ISEQ_COMPILE_DATA(iseq)->ci_size + 1),
+    };
     rb_iseq_set_cache_sizes(iseq, ISEQ_COMPILE_DATA(iseq)->ic_size, ISEQ_COMPILE_DATA(iseq)->ivc_size,
-                            ISEQ_COMPILE_DATA(iseq)->icvarc_size, cd_count);
+                            ISEQ_COMPILE_DATA(iseq)->icvarc_size, 0);
 
     VALUE builder_buf = 0;
     /* Most are small enough for the stack, which saves a malloc. */
@@ -2857,12 +2850,16 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     struct rb_iseq_builder *builder = rb_iseq_builder_init(
         builder_size <= 8192 ? alloca(builder_size) : rb_alloc_tmp_buffer(&builder_buf, (long)builder_size, true),
         insn_num, operand_num);
-    unsigned int ci_index = 0;
     unsigned int insn_index = 0;
     VALUE cdhash_buf = 0;
     struct cdhash_site { VALUE hash; unsigned int insn_index; } *cdhash_sites =
         ALLOCV_N(struct cdhash_site, cdhash_buf, insn_num);
     unsigned int cdhash_count = 0;
+    /* how each ivar cache starts out, going by its last use */
+    enum { IVC_UNUSED, IVC_GET, IVC_SET };
+    VALUE ivc_buf;
+    uint8_t *ivc_uses = ALLOCV_N(uint8_t, ivc_buf, ISEQ_IS_SIZE(body));
+    MEMZERO(ivc_uses, uint8_t, ISEQ_IS_SIZE(body));
 
     insns_info_index = sp = 0;
 
@@ -2928,15 +2925,18 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                                 COMPILE_ERROR(iseq, iobj->insn_info.line_no,
                                               "iseq_set_sequence: ic_index overflow: index: %d, size: %d",
                                               ic_index, ISEQ_IS_SIZE(body));
+                                if (cds.index) st_free_table(cds.index);
                                 rb_iseq_builder_free(builder, &builder_buf);
                                 return COMPILE_NG;
+                            }
+                            if (type == TS_IVC) {
+                                ivc_uses[ic_index] = insn == BIN(setinstancevariable) ? IVC_SET : IVC_GET;
                             }
                             rb_iseq_builder_is_entry(builder, rb_iseq_is_entry_offset(body, type, ic_index));
                             break;
                         }
                       case TS_CALLDATA:
-                        RUBY_ASSERT(cd_map[ci_index] < iseq_body_ci_size(body));
-                        rb_iseq_builder_call_data(builder, cd_map[ci_index++]);
+                        rb_iseq_builder_call_data(builder, call_data_index(&cds, operands[j]));
                         break;
                       case TS_ID: /* ID */
                         {
@@ -2958,6 +2958,7 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
                         BADINSN_DUMP(anchor, list, NULL);
                         COMPILE_ERROR(iseq, iobj->insn_info.line_no,
                                       "unknown operand type: %c", type);
+                        if (cds.index) st_free_table(cds.index);
                         rb_iseq_builder_free(builder, &builder_buf);
                         return COMPILE_NG;
                     }
@@ -3003,17 +3004,21 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     }
     RUBY_ASSERT((int)insn_index == insn_num);
 
+    const unsigned int cd_count = cds.count;
+    if (cds.index) st_free_table(cds.index);
+    ISEQ_COMPILE_DATA(iseq)->ci_size = cd_count;
+    rb_iseq_set_cache_sizes(iseq, ISEQ_COMPILE_DATA(iseq)->ic_size, ISEQ_COMPILE_DATA(iseq)->ivc_size,
+                            ISEQ_COMPILE_DATA(iseq)->icvarc_size, cd_count);
+
     const VALUE catch_table_ary = ISEQ_COMPILE_DATA(iseq)->catch_table_ary;
     body->has_catch_table = !NIL_P(catch_table_ary) && RARRAY_LEN(catch_table_ary) > 0;
     const unsigned int code_size = rb_iseq_builder_layout(builder, body);
 
     /* instruction indexes to byte positions */
-    for (list = FIRST_ELEMENT(anchor); list; list = list->next) {
-        if (IS_LABEL(list)) {
-            LABEL *lobj = (LABEL *)list;
-            lobj->position = rb_iseq_builder_position(builder, lobj->position);
-        }
+    for (unsigned int i = 0; i < label_count; i++) {
+        labels[i]->position = rb_iseq_builder_position(builder, labels[i]->position);
     }
+    ALLOCV_END(labels_buf);
     for (int i = 0; i < insns_info_index; i++) {
         positions[i] = rb_iseq_builder_position(builder, positions[i]);
     }
@@ -3045,46 +3050,24 @@ iseq_set_sequence(rb_iseq_t *iseq, LINK_ANCHOR *const anchor)
     rb_iseq_set_iseq_size(iseq, code_size);
 
     /* initialize the inline caches and call data */
-    ci_index = ic_site_cursor = 0;
-    for (list = FIRST_ELEMENT(anchor); list; list = list->next) {
-        if (!IS_INSN(list)) continue;
-        INSN *iobj = (INSN *)list;
-        const char *types = insn_op_types(iobj->insn_id);
-        for (int j = 0; types[j]; j++) {
-            switch (types[j]) {
-              case TS_IC:
-                {
-                    const struct ic_site *site = &ic_sites[ic_site_cursor++];
-                    IC ic = ISEQ_IS_ENTRY(body, TS_IC, site->index);
-                    ic->const_path = site->path;
-                    break;
-                }
-              case TS_IVC:
-                {
-                    IVC cache = ISEQ_IS_ENTRY(body, TS_IVC, FIX2UINT(OPERAND_AT(iobj, j)));
-                    if (iobj->insn_id == BIN(setinstancevariable)) {
-                        cache->value = IVAR_CACHE_INIT;
-                    }
-                    else {
-                        cache->value = rb_getivar_cache_pack(ROOT_SHAPE_ID, ATTR_INDEX_NOT_SET);
-                    }
-                    break;
-                }
-              case TS_CALLDATA:
-                {
-                    struct rb_call_data *cd = &ISEQ_CALL_DATA(body)[cd_map[ci_index++]];
-                    cd->ci = (const struct rb_callinfo *)OPERAND_AT(iobj, j);
-                    cd->cc = vm_cc_empty();
-                    break;
-                }
-              default:
-                break;
-            }
-        }
+    for (unsigned int i = 0; i < ic_site_count; i++) {
+        IC ic = ISEQ_IS_ENTRY(body, TS_IC, ic_sites[i].index);
+        ic->const_path = ic_sites[i].path;
     }
+    for (unsigned int i = 0; i < ISEQ_IS_SIZE(body); i++) {
+        if (ivc_uses[i] == IVC_UNUSED) continue;
+        IVC cache = ISEQ_IS_ENTRY(body, TS_IVC, i);
+        cache->value = ivc_uses[i] == IVC_SET ? IVAR_CACHE_INIT :
+            rb_getivar_cache_pack(ROOT_SHAPE_ID, ATTR_INDEX_NOT_SET);
+    }
+    for (unsigned int i = 0; i < cd_count; i++) {
+        struct rb_call_data *cd = &ISEQ_CALL_DATA(body)[i];
+        cd->ci = (const struct rb_callinfo *)cds.cis[i];
+        cd->cc = vm_cc_empty();
+    }
+    ALLOCV_END(ivc_buf);
     ISEQ_COMPILE_DATA(iseq)->ci_index = cd_count;
     rb_iseq_builder_free(builder, &builder_buf);
-    ALLOCV_END(cd_map_buf);
     ALLOCV_END(cd_cis_buf);
 
 
