@@ -161,18 +161,32 @@ insn_info_stale(void)
     RUBY_ATOMIC_INC(insn_info_epoch);
 }
 
-/* Line info has its own allocation until rb_iseq_compact() moves it to the
- * debug segment, with its size before it. */
+/*
+ * Line info is a piece with its size before it, so that it can be copied and
+ * freed whole: from xmalloc while the ISeq is built, then moved to the debug
+ * segment by rb_iseq_finish().
+ */
+static uint8_t *
+iseq_insns_info_new(size_t len)
+{
+    const size_t piece_size = sizeof(size_t) + roomof(len, 8) * 8;
+    size_t *piece = ruby_xmalloc(piece_size);
+    piece[0] = piece_size;
+    return (uint8_t *)(piece + 1);
+}
+
 static void
 iseq_insns_info_free(const struct rb_iseq_constant_body *body)
 {
     uint8_t *info = rb_iseq_insns_info(body);
-    if (info && rb_segment_has_p(ISEQ_SEGMENT_DEBUG, info)) {
-        size_t *piece = (size_t *)info - 1;
+    if (!info) return;
+
+    size_t *piece = (size_t *)info - 1;
+    if (rb_segment_has_p(ISEQ_SEGMENT_DEBUG, info)) {
         rb_segment_free(ISEQ_SEGMENT_DEBUG, piece, *piece);
     }
     else {
-        rb_iseq_heap_free(info);
+        ruby_xfree(piece);
     }
 }
 
@@ -544,21 +558,14 @@ rb_iseq_memsize(const rb_iseq_t *iseq)
             size += iseq_body_iseq_size(body);
         }
         const uint8_t *info = rb_iseq_insns_info(body);
-        if (info && rb_segment_has_p(ISEQ_SEGMENT_DEBUG, info)) {
-            size += ((const size_t *)info)[-1];
-        }
-        else {
-            size += rb_iseq_heap_memsize(info);
-        }
+        if (info) size += ((const size_t *)info)[-1];
         const void *parts[] = {
             iseq_local_table_base(body),
             iseq_param_ext_p(body) ? iseq_param_ext(body) : NULL,
             rb_iseq_catch_table(body),
         };
         for (int i = 0; i < numberof(parts); i++) {
-            if (!parts[i]) continue;
             size += rb_iseq_heap_memsize(parts[i]);
-            if (body->parts_compacted) break; /* the first starts the one allocation */
         }
         // TODO: should we count imemo_callinfo?
 
@@ -745,64 +752,29 @@ rb_iseq_body_init(rb_iseq_t *iseq, bool has_parent)
 }
 
 /*
- * Once an iseq has been compiled or loaded, move everything the body owns into
- * a single allocation, laid out in that order:
- *
- *     local table, params, catch table
- *
- * and the line info to the debug segment.  Nothing outside the body may point
- * into these allocations yet, which holds until the iseq has run.
+ * Once an iseq has been compiled or loaded, move its line info to the debug
+ * segment.  Nothing may point into it yet, which holds until the iseq has run.
  */
 void
-rb_iseq_compact(rb_iseq_t *iseq)
+rb_iseq_finish(rb_iseq_t *iseq)
 {
     struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-    enum { PART_LOCAL_TABLE, PART_PARAM, PART_CATCH_TABLE, PARTS };
-    const void *from[PARTS];
-    size_t size[PARTS], offset[PARTS], total = 0;
-
-    from[PART_LOCAL_TABLE] = iseq_local_table_base(body);
-    from[PART_PARAM] = iseq_param_ext_p(body) ? iseq_param_ext(body) : NULL;
-    from[PART_CATCH_TABLE] = rb_iseq_catch_table(body);
-
-    for (int i = 0; i < PARTS; i++) {
-        size[i] = rb_iseq_heap_usable_size(from[i]);
-        offset[i] = total;
-        total += roomof(size[i], 8) * 8;
-    }
-
-    /* This may run GC, which still sees the old parts. */
-    char *block = total ? rb_iseq_heap_alloc(total) : NULL;
-    void *to[PARTS];
-    for (int i = 0; i < PARTS; i++) {
-        to[i] = from[i] ? block + offset[i] : NULL;
-        if (from[i]) memcpy(to[i], from[i], size[i]);
-    }
 
     uint8_t *const info = rb_iseq_insns_info(body);
     if (info) {
         uint8_t *moved = NULL;
         if (!rb_vm_strip_debug) {
-            const size_t bytes = rb_iseq_heap_usable_size(info);
-            const size_t piece_size = sizeof(size_t) + roomof(bytes, 8) * 8;
-            size_t *piece = rb_segment_alloc(ISEQ_SEGMENT_DEBUG, piece_size);
-            piece[0] = piece_size;
-            moved = (uint8_t *)(piece + 1);
-            memcpy(moved, info, bytes);
+            const size_t *piece = (const size_t *)info - 1;
+            size_t *copy = rb_segment_alloc(ISEQ_SEGMENT_DEBUG, *piece);
+            memcpy(copy, piece, *piece);
+            moved = (uint8_t *)(copy + 1);
         }
+        iseq_insns_info_free(body);
+        insn_info_stale();
         rb_iseq_insns_info_set(body, moved);
     }
-    if (from[PART_LOCAL_TABLE]) {
-        body->local_table = (const ID *)((char *)to[PART_LOCAL_TABLE] + iseq_local_table_prefix(body->local_table_size));
-    }
-    if (from[PART_PARAM]) body->param.bits = (uint64_t)(uintptr_t)to[PART_PARAM];
-    if (body->has_catch_table) rb_iseq_catch_table_set(body, to[PART_CATCH_TABLE]);
-    body->parts_compacted = true;
 
-    rb_iseq_heap_free(info);
-    rb_iseq_heap_free_many(from, PARTS);
-    insn_info_stale();
-    rb_iseq_shape_sync(body); /* the parameters may have moved */
+    rb_iseq_shape_sync(body);
     rb_gc_writebarrier_remember((VALUE)iseq);
 }
 
@@ -1238,7 +1210,7 @@ rb_iseq_location_store(struct rb_iseq_constant_body *body, int node_id, const rb
 {
     const int first_lineno = body->location.first_lineno;
     const size_t len = insn_info_write_location(NULL, first_lineno, node_id, code_location);
-    uint8_t *info = rb_iseq_heap_alloc(len + 1);
+    uint8_t *info = iseq_insns_info_new(len + 1);
     insn_info_write_location(info, first_lineno, node_id, code_location);
     info[len] = 0; /* no entries */
     iseq_insns_info_free(body);
@@ -1556,7 +1528,7 @@ rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_in
     }
     const size_t body_size = size ? checkpoints_size + stream_size + node_ids_bytes : 0;
 
-    uint8_t *info = rb_iseq_heap_alloc(head_size + body_size);
+    uint8_t *info = iseq_insns_info_new(head_size + body_size);
     memcpy(info, head, head_size);
     memcpy(info + head_size, scratch, body_size);
     if (tmpbuf) ALLOCV_END(tmpbuf);
@@ -1621,7 +1593,7 @@ finish_iseq_build(rb_iseq_t *iseq)
     RB_DEBUG_COUNTER_INC(iseq_num);
     RB_DEBUG_COUNTER_ADD(iseq_cd_num, iseq_body_ci_size(ISEQ_BODY(iseq)));
 
-    rb_iseq_compact(iseq);
+    rb_iseq_finish(iseq);
     rb_iseq_init_trace(iseq);
     return Qtrue;
 }

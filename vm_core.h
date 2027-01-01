@@ -571,7 +571,6 @@ struct rb_iseq_constant_body {
     BITFIELD(enum rb_iseq_type, type, 5);
     bool prism : 1; // ISEQ was generated from prism compiler
     bool no_realpath : 1; // location.pathobj names no real file (ex: during eval)
-    bool info_inline : 1; // the line info follows the code, see rb_iseq_insns_info()
 
     unsigned char builtin_attrs; // Union of rb_builtin_attr
 
@@ -579,7 +578,6 @@ struct rb_iseq_constant_body {
     bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
     bool has_catch_table : 1; // the code block has a slot for it
     bool has_literals : 1; // the code block has literal pools and their counts
-    bool parts_compacted : 1; // what the body owns is in one allocation, see rb_iseq_compact()
 
     /* Read with iseq_body_iseq_size() and friends. If any size doesn't fit, all of them are
      * in the tail of variable instead. */
@@ -981,22 +979,16 @@ rb_iseq_stack_max(const struct rb_iseq_constant_body *body)
 }
 
 
-/* The line info, see iseq.c.  Once compacted it follows the code, and the body
- * has no pointer to it.  NULL if there is none. */
+/* The line info, see iseq.c.  NULL if there is none. */
 static inline uint8_t *
 rb_iseq_insns_info(const struct rb_iseq_constant_body *body)
 {
-    if (body->info_inline) {
-        uintptr_t end = (uintptr_t)body->iseq_encoded + iseq_body_iseq_size(body);
-        return (uint8_t *)((end + 7) & ~(uintptr_t)7);
-    }
     return *rb_iseq_insns_info_slot(body);
 }
 
 static inline void
 rb_iseq_insns_info_set(struct rb_iseq_constant_body *body, uint8_t *info)
 {
-    VM_ASSERT(!body->info_inline);
     *rb_iseq_insns_info_slot(body) = info;
 }
 
