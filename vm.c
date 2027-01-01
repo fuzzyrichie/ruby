@@ -560,6 +560,17 @@ rb_yjit_threshold_hit(struct rb_iseq_jit_data *jit_data)
 #define rb_yjit_threshold_hit(jit_data) false
 #endif
 
+#if USE_YJIT || USE_ZJIT
+/* The code of a frame the interpreter has just pushed for an iseq. Such a frame
+ * holds the address itself, so what a JIT entry needs is read from the code. */
+static inline const unsigned char *
+rb_vm_entry_code(const rb_control_frame_t *cfp)
+{
+    VM_ASSERT(rb_cfp_code_p(cfp->_code));
+    return (const unsigned char *)((uintptr_t)cfp->_code & ~CFP_CODE_TAG);
+}
+#endif
+
 #if USE_YJIT
 // Generate JIT code that supports the following kinds of ISEQ entries:
 //   * The first ISEQ on vm_exec (e.g. <main>, or Ruby methods/blocks
@@ -586,8 +597,7 @@ yjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
 static inline rb_jit_func_t
 yjit_compile(rb_execution_context_t *ec)
 {
-    const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    rb_jit_func_t jit_entry = *rb_iseq_jit_cell(ISEQ_BODY(iseq));
+    rb_jit_func_t jit_entry = *rb_code_jit_cell(rb_vm_entry_code(ec->cfp));
 
     if (RB_LIKELY(jit_entry != NULL)) {
         return jit_entry;
@@ -597,7 +607,7 @@ yjit_compile(rb_execution_context_t *ec)
     // Stop incrementing when not compiling (out of executable memory) so that
     // ISEQs that failed to compile don't keep dirtying CoW pages after fork.
     if (RB_UNLIKELY(rb_yjit_compiling_p)) {
-        return yjit_compile_slowpath(ec, iseq);
+        return yjit_compile_slowpath(ec, CFP_ISEQ(ec->cfp));
     }
     return NULL;
 }
@@ -631,15 +641,14 @@ zjit_compile_slowpath(rb_execution_context_t *ec, const rb_iseq_t *iseq)
 static inline rb_jit_func_t
 zjit_compile(rb_execution_context_t *ec)
 {
-    const rb_iseq_t *iseq = CFP_ISEQ(ec->cfp);
-    rb_jit_func_t jit_entry = *rb_iseq_jit_cell(ISEQ_BODY(iseq));
+    rb_jit_func_t jit_entry = *rb_code_jit_cell(rb_vm_entry_code(ec->cfp));
 
     if (RB_LIKELY(jit_entry != NULL)) {
         return jit_entry;
     }
 
     if (RB_UNLIKELY(rb_zjit_compiling_p)) {
-        return zjit_compile_slowpath(ec, iseq);
+        return zjit_compile_slowpath(ec, CFP_ISEQ(ec->cfp));
     }
     return NULL;
 }
@@ -664,20 +673,6 @@ rb_jit_call_threshold(void)
     return 0;
 }
 
-static void vm_stackoverflow(void);
-
-/* Compiled code does not execute enter's check, so make it on the way in, for a
- * frame which would otherwise have started there. */
-static inline void
-rb_vm_jit_entry_check(const rb_execution_context_t *ec)
-{
-    const rb_control_frame_t *const cfp = ec->cfp;
-    const struct rb_iseq_constant_body *const body = ISEQ_BODY(CFP_ISEQ(cfp));
-    if (cfp->pc == body->iseq_encoded) {
-        CHECK_VM_STACK_OVERFLOW0(cfp, cfp->sp, rb_iseq_stack_max(body));
-    }
-}
-
 #if USE_YJIT || USE_ZJIT
 // Execute JIT code compiled by yjit_compile() or zjit_compile()
 static inline VALUE
@@ -687,7 +682,6 @@ jit_exec(rb_execution_context_t *ec)
     if (rb_yjit_enabled_p) {
         rb_jit_func_t func = yjit_compile(ec);
         if (func) {
-            rb_vm_jit_entry_check(ec);
             return func(ec, ec->cfp);
         }
         return Qundef;
@@ -699,7 +693,6 @@ jit_exec(rb_execution_context_t *ec)
     if (zjit_entry) {
         rb_jit_func_t func = zjit_compile(ec);
         if (func) {
-            rb_vm_jit_entry_check(ec);
             VALUE result = ((rb_zjit_func_t)zjit_entry)(ec, ec->cfp, func);
             return result;
         }

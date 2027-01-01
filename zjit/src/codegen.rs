@@ -2973,9 +2973,14 @@ fn gen_entry_point(jit: &mut JITState, asm: &mut Assembler, function: &Function,
     }
     asm.frame_setup(&[]);
 
-    if jit_entry_idx.is_none() && jit.max_stack_overflow_bytes > 0 {
+    if jit_entry_idx.is_none() {
+        // The interpreter leaves the check of this ISEQ's own stack depth to its
+        // `enter` instruction, which compiled code does not run. Make it here,
+        // together with room for the frames this code pushes.
+        let own_bytes = unsafe { rb_get_iseq_body_stack_max(jit.iseq()) }.to_usize() * SIZEOF_VALUE
+            + RUBY_SIZEOF_CONTROL_FRAME;
         // Check before writing cfp->jit_return, so the interpreter resumes at its dynamic cfp->pc.
-        gen_check_stack_overflow(jit, asm, jit.max_stack_overflow_bytes, ZJITState::get_exit_stack_overflow_trampoline().into());
+        gen_check_stack_overflow(jit, asm, jit.max_stack_overflow_bytes.max(own_bytes), ZJITState::get_exit_stack_overflow_trampoline().into());
     }
 
     // Publish a valid entry JITFrame before setting cfp->jit_return. The entry point is

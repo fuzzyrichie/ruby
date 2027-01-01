@@ -60,8 +60,9 @@
 /* The first instruction of every iseq.  It holds the slot of its JIT code and
  * how deep its value stack gets, and checks that there is room for that, so that
  * callers do not.  Entries for optional parameters skip it, and their callers
- * check instead, see rb_iseq_entry_stack_max().  Compiled code does not check
- * here either: whoever jumps into it has. */
+ * check instead, see rb_iseq_entry_stack_max().  Compiled code does not run
+ * this: JIT entry points called by the interpreter make the same check, and
+ * compiled callers make it before they push the frame. */
 DEFINE_INSN
 enter
 (JIT_CELL jit_cell, CALL_SHAPE shape, rb_num_t stack_max)

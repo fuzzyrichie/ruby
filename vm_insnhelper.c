@@ -2761,6 +2761,24 @@ double_cmp_ge(double a, double b)
 static inline VALUE *
 vm_base_ptr(const rb_control_frame_t *cfp)
 {
+    /* A frame which holds its code needs no iseq: enter has the local count,
+     * and the frame type says whether self is below the locals. */
+    if (RB_LIKELY(!CFP_ZJIT_FRAME_P(cfp) && rb_cfp_code_p(cfp->_code) &&
+                  VM_FRAME_RUBYFRAME_P(cfp))) {
+        const unsigned char *code = (const unsigned char *)((uintptr_t)cfp->_code & ~CFP_CODE_TAG);
+        if (RB_LIKELY(!iseq_param_word_flags(rb_code_param(code)).forwardable)) {
+            const bool method = VM_FRAME_TYPE(cfp) == VM_FRAME_MAGIC_METHOD || VM_FRAME_BMETHOD_P(cfp);
+            VALUE *const bp = RUBY_VM_PREVIOUS_CONTROL_FRAME(cfp)->sp +
+                rb_code_local_size(code) + VM_ENV_DATA_SIZE + method;
+            VM_ASSERT(method == (ISEQ_BODY(CFP_ISEQ(cfp))->type == ISEQ_TYPE_METHOD || VM_FRAME_BMETHOD_P(cfp)));
+            VM_ASSERT(rb_code_local_size(code) == ISEQ_BODY(CFP_ISEQ(cfp))->local_table_size);
+#if VM_DEBUG_BP_CHECK
+            if (bp != cfp->bp_check) rb_bug("vm_base_ptr: unreachable");
+#endif
+            return bp;
+        }
+    }
+
     const rb_control_frame_t *prev_cfp = RUBY_VM_PREVIOUS_CONTROL_FRAME(cfp);
     /* once: finding it from the frame takes several dependent loads */
     const rb_iseq_t *const iseq = CFP_ISEQ(cfp);
@@ -5743,9 +5761,9 @@ vm_callee_setup_block_arg_arg0_check(VALUE *argv)
     return ary;
 }
 
-ALWAYS_INLINE(static int vm_callee_setup_simple_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const rb_iseq_t *iseq, VALUE *argv, const enum arg_setup_type arg_setup_type, const struct rb_iseq_param_flags flags, const int lead_num));
+ALWAYS_INLINE(static int vm_callee_setup_simple_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const unsigned char *code, VALUE *argv, const enum arg_setup_type arg_setup_type, const struct rb_iseq_param_flags flags, const int lead_num));
 static int
-vm_callee_setup_simple_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const rb_iseq_t *iseq, VALUE *argv, const enum arg_setup_type arg_setup_type,
+vm_callee_setup_simple_block_arg(rb_execution_context_t *ec, struct rb_calling_info *calling, const struct rb_callinfo *ci, const unsigned char *code, VALUE *argv, const enum arg_setup_type arg_setup_type,
                                  const struct rb_iseq_param_flags flags, const int lead_num)
 {
     rb_control_frame_t *cfp = ec->cfp;
@@ -5758,7 +5776,7 @@ vm_callee_setup_simple_block_arg(rb_execution_context_t *ec, struct rb_calling_i
         flags.has_lead &&
         !flags.ambiguous_param0 &&
         !NIL_P(arg0 = vm_callee_setup_block_arg_arg0_check(argv))) {
-        calling->argc = vm_callee_setup_block_arg_arg0_splat(iseq, argv, arg0);
+        calling->argc = vm_callee_setup_block_arg_arg0_splat(rb_iseq_of_code(code), argv, arg0);
     }
 
     if (calling->argc != lead_num) {
@@ -5772,7 +5790,7 @@ vm_callee_setup_simple_block_arg(rb_execution_context_t *ec, struct rb_calling_i
             }
         }
         else {
-            argument_arity_error(ec, iseq, NULL, calling->argc, lead_num, lead_num);
+            argument_arity_error(ec, rb_iseq_of_code(code), NULL, calling->argc, lead_num, lead_num);
         }
     }
 
@@ -5786,7 +5804,7 @@ vm_callee_setup_block_arg(rb_execution_context_t *ec, struct rb_calling_info *ca
 
     const struct rb_iseq_param_flags flags = iseq_param_flags(ISEQ_BODY(iseq));
     if (simple_param_flags_p(flags)) {
-        return vm_callee_setup_simple_block_arg(ec, calling, ci, iseq, argv, arg_setup_type, flags, iseq_param_lead_num(ISEQ_BODY(iseq)));
+        return vm_callee_setup_simple_block_arg(ec, calling, ci, ISEQ_BODY(iseq)->iseq_encoded, argv, arg_setup_type, flags, iseq_param_lead_num(ISEQ_BODY(iseq)));
     }
     else {
         return setup_parameters_complex(ec, iseq, calling, ci, argv, arg_setup_type);
@@ -5819,7 +5837,8 @@ vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *r
                                bool is_lambda, VALUE block_handler, const rb_cref_t *cref)
 {
     const struct rb_captured_block *captured = VM_BH_TO_ISEQ_BLOCK(block_handler);
-    const rb_iseq_t *iseq = rb_iseq_check(vm_captured_iseq(captured));
+    /* a captured block has code, so its iseq is loaded, and is only looked up
+     * for what enter does not hold */
     VM_ASSERT(rb_cfp_code_p((const void *)captured->code.val));
     const unsigned char *code = (const unsigned char *)(captured->code.val & ~(VALUE)CFP_CODE_TAG);
     const union rb_iseq_param_word param = rb_code_param(code);
@@ -5829,13 +5848,14 @@ vm_invoke_iseq_block_with_cref(rb_execution_context_t *ec, rb_control_frame_t *r
     int arg_size, opt_pc;
 
     if ((param.bits & 1) && simple_param_flags_p(param.packed.flags)) {
-        vm_check_stack_overflow(ec->cfp, ISEQ_BODY(iseq), argv);
+        CHECK_VM_STACK_OVERFLOW0(RUBY_VM_NEXT_CONTROL_FRAME(ec->cfp), argv,
+                                 rb_code_local_size(code) + rb_code_stack_max(code));
         arg_size = param.packed.size;
-        opt_pc = vm_callee_setup_simple_block_arg(ec, calling, ci, iseq, argv, arg_setup_type, param.packed.flags, param.packed.lead_num);
+        opt_pc = vm_callee_setup_simple_block_arg(ec, calling, ci, code, argv, arg_setup_type, param.packed.flags, param.packed.lead_num);
     }
     else {
         arg_size = iseq_param_word_size(param);
-        opt_pc = vm_callee_setup_block_arg(ec, calling, ci, iseq, argv, arg_setup_type);
+        opt_pc = vm_callee_setup_block_arg(ec, calling, ci, vm_captured_iseq(captured), argv, arg_setup_type);
     }
     int frame_flag = VM_FRAME_MAGIC_BLOCK | (is_lambda ? VM_FRAME_FLAG_LAMBDA : 0);
 

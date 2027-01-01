@@ -1034,6 +1034,23 @@ fn gen_leave_exit(ocb: &mut OutlinedCb) -> Option<CodePtr> {
     asm.compile(ocb, None).map(|(code_ptr, _)| code_ptr)
 }
 
+// Return to the interpreter from an entry point, before the frame has been touched.
+fn gen_entry_overflow_exit(ocb: &mut OutlinedCb) -> Option<CodePtr> {
+    let ocb = ocb.unwrap();
+    let mut asm = Assembler::new_without_iseq();
+
+    asm_comment!(asm, "exit from entry: stack overflow");
+    asm.cpop_into(SP);
+    asm.cpop_into(EC);
+    asm.cpop_into(CFP);
+
+    asm.frame_teardown();
+
+    asm.cret(Qundef.into());
+
+    asm.compile(ocb, None).map(|(code_ptr, _)| code_ptr)
+}
+
 // Increment SP and transfer the execution to the interpreter after jit_exec_exception().
 // On jit_exec_exception(), you need to return Qundef to keep executing caller non-FINISH
 // frames on the interpreter. You also need to increment SP to push the return value to
@@ -1126,6 +1143,18 @@ pub fn gen_entry_prologue(
 
     // Load the current SP from the CFP into REG_SP
     asm.mov(SP, Opnd::mem(64, CFP, RUBY_OFFSET_CFP_SP));
+
+    // The interpreter leaves the check of the ISEQ's stack depth to its `enter`
+    // instruction, which compiled code does not run. Make it here. On failure,
+    // go back to the interpreter before changing anything, so that it runs
+    // `enter` and raises.
+    // #define CHECK_VM_STACK_OVERFLOW0(cfp, sp, margin)
+    asm_comment!(asm, "stack overflow check");
+    let stack_max: i32 = unsafe { get_iseq_body_stack_max(iseq) }.try_into().unwrap();
+    let margin = stack_max * SIZEOF_VALUE_I32 + RUBY_SIZEOF_CONTROL_FRAME as i32;
+    let stack_limit = asm.lea(Opnd::mem(64, SP, margin));
+    asm.cmp(CFP, stack_limit);
+    asm.jbe(CodegenGlobals::get_entry_overflow_exit_code().as_side_exit());
 
     // Setup cfp->jit_return
     // If this is an exception handler entry point
@@ -11209,6 +11238,9 @@ pub struct CodegenGlobals {
     /// Code for exiting back to the interpreter from the leave instruction
     leave_exit_code: CodePtr,
 
+    /// Code for leaving an entry point which found no room on the VM stack
+    entry_overflow_exit_code: CodePtr,
+
     /// Code for exiting back to the interpreter after handling an exception
     leave_exception_code: CodePtr,
 
@@ -11310,6 +11342,8 @@ impl CodegenGlobals {
 
         let ocb_start_addr = ocb.unwrap().get_write_ptr();
         let leave_exit_code = gen_leave_exit(&mut ocb).unwrap();
+
+        let entry_overflow_exit_code = gen_entry_overflow_exit(&mut ocb).unwrap();
         let leave_exception_code = gen_leave_exception(&mut ocb).unwrap();
 
         let stub_exit_code = gen_stub_exit(&mut ocb).unwrap();
@@ -11332,6 +11366,7 @@ impl CodegenGlobals {
             outlined_cb: ocb,
             ocb_pages,
             leave_exit_code,
+            entry_overflow_exit_code,
             leave_exception_code,
             stub_exit_code,
             outline_full_cfunc_return_pos: cfunc_exit_code,
@@ -11369,6 +11404,10 @@ impl CodegenGlobals {
     /// Get a mutable reference to the outlined code block
     pub fn get_outlined_cb() -> &'static mut OutlinedCb {
         &mut CodegenGlobals::get_instance().outlined_cb
+    }
+
+    pub fn get_entry_overflow_exit_code() -> CodePtr {
+        CodegenGlobals::get_instance().entry_overflow_exit_code
     }
 
     pub fn get_leave_exit_code() -> CodePtr {

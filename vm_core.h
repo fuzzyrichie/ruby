@@ -950,11 +950,17 @@ rb_iseq_insns_info_slot(const struct rb_iseq_constant_body *body)
 /* The operands of the enter instruction, which starts the code: the opcode, the
  * memo slot of the JIT code, then the stack depth as a number. */
 static inline rb_jit_func_t *
-rb_iseq_jit_cell(const struct rb_iseq_constant_body *body)
+rb_code_jit_cell(const unsigned char *code)
 {
     uint32_t slot;
-    memcpy(&slot, body->iseq_encoded + 2, sizeof(slot));
+    memcpy(&slot, code + 2, sizeof(slot));
     return (rb_jit_func_t *)(rb_vm_memo_base + (size_t)slot * sizeof(VALUE));
+}
+
+static inline rb_jit_func_t *
+rb_iseq_jit_cell(const struct rb_iseq_constant_body *body)
+{
+    return rb_code_jit_cell(body->iseq_encoded);
 }
 
 static inline unsigned int
