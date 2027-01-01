@@ -391,6 +391,10 @@ vm_fill_nil(VALUE *ptr, long n)
     }
 }
 
+/* On the path of every call, so the extra field must not tip the compiler into
+ * keeping this out of line. */
+ALWAYS_INLINE(static void vm_push_frame_field(rb_execution_context_t *ec, const void *field, VALUE type, VALUE self, VALUE specval, VALUE cref_or_me, const rb_code_t *pc, VALUE *sp, int local_size, int stack_max));
+
 static void
 vm_push_frame_field(rb_execution_context_t *ec,
               const void *field, /* rb_cfp_code_of(), or what C and dummy frames keep */
@@ -435,6 +439,7 @@ vm_push_frame_field(rb_execution_context_t *ec,
         .bp_check   = sp,
 #endif
         .jit_return = NULL,
+        .memo       = vm_memo_base_for(field),
     };
 
     /* Ensure the initialization of `*cfp` above never gets reordered with the update of `ec->cfp` below.

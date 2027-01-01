@@ -1506,8 +1506,9 @@ typedef struct rb_control_frame_struct {
     const VALUE *ep;        // cfp[4] / block[1]
     const void *block_code; // cfp[5] / block[2] -- iseq, ifunc, or forwarded block handler
     void *jit_return;       // cfp[6] -- return address for JIT code
+    const char *memo;       // cfp[7] -- what the code's memo operands count from
 #if VM_DEBUG_BP_CHECK
-    VALUE *bp_check;        // cfp[7]
+    VALUE *bp_check;        // cfp[8]
 #endif
 } rb_control_frame_t;
 
@@ -2192,11 +2193,21 @@ rb_cfp_code_p(const void *field)
     return ((uintptr_t)field & CFP_CODE_TAG) != 0;
 }
 
-/* What the memo operands of the code a frame of Ruby code runs count from. */
+/* What memo operands count from, for a frame whose _code field is `field`.
+ * NULL when the field holds something other than code. */
+static inline const char *
+vm_memo_base_for(const void *field)
+{
+    if (!rb_cfp_code_p(field)) return NULL;
+    return (const char *)rb_code_jit_cell((const unsigned char *)((uintptr_t)field & ~CFP_CODE_TAG));
+}
+
+/* The base saved when the frame of Ruby code was pushed. */
 static inline const char *
 vm_memo_base_of(const rb_control_frame_t *cfp)
 {
-    return (const char *)rb_code_jit_cell((const unsigned char *)((uintptr_t)cfp->_code & ~CFP_CODE_TAG));
+    VM_ASSERT(cfp->memo == vm_memo_base_for(cfp->_code));
+    return cfp->memo;
 }
 
 static inline const rb_iseq_t *

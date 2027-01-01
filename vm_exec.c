@@ -72,20 +72,14 @@ vm_exec_core(rb_execution_context_t *ec)
 { \
   VM_REG_CFP = ec->cfp; \
   reg_pc  = reg_cfp->pc; \
-  reg_memo = vm_memo_base_of(reg_cfp); \
 }
 
 #undef  VM_REG_PC
 #define VM_REG_PC reg_pc
 #undef  GET_PC
 #define GET_PC() (reg_pc)
-/* what the memo operands of the running code count from */
-#undef  GET_MEMO
-#define GET_MEMO() (reg_memo)
 #undef  SET_PC
 #define SET_PC(x) (reg_cfp->pc = VM_REG_PC = (x))
-
-    const char *reg_memo;
 
 #include "vmtc.inc"
 #if OPT_DIRECT_THREADED_CODE
@@ -97,7 +91,6 @@ vm_exec_core(rb_execution_context_t *ec)
 #endif
     reg_cfp = ec->cfp;
     reg_pc = reg_cfp->pc;
-    reg_memo = vm_memo_base_of(reg_cfp);
 
   first:
     INSN_DISPATCH();
