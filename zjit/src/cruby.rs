@@ -1425,7 +1425,8 @@ mod manual_defs {
     pub const RUBY_OFFSET_CFP_EP: i32 = 32;
     pub const RUBY_OFFSET_CFP_BLOCK_CODE: i32 = 40;
     pub const RUBY_OFFSET_CFP_JIT_RETURN: i32 = 48;
-    pub const RUBY_SIZEOF_CONTROL_FRAME: usize = 56;
+    pub const RUBY_OFFSET_CFP_MEMO: i32 = 56;
+    pub const RUBY_SIZEOF_CONTROL_FRAME: usize = 64;
 
     // Constants from rb_thread_t in vm_core.h
     pub const RUBY_OFFSET_THREAD_SELF: i32 = 16;

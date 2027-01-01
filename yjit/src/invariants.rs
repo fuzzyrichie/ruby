@@ -521,7 +521,7 @@ pub extern "C" fn rb_yjit_constant_ic_update(iseq: *const rb_iseq_t, ic: IC, ins
         // Find the matching opt_getinlinecache and invalidate all the blocks there
         // RUBY_ASSERT(insn_op_type(BIN(opt_getinlinecache), 1) == TS_IC);
 
-        let ic_operand: IC = unsafe { rb_jit_get_arg(code.add(insn_idx.as_usize()), 0) }.as_mut_ptr();
+        let ic_operand: IC = unsafe { rb_jit_get_arg(iseq, code.add(insn_idx.as_usize()), 0) }.as_mut_ptr();
 
         if ic == ic_operand {
             for block in take_version_list(BlockId {

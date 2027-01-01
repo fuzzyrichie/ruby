@@ -3339,7 +3339,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
                 return None;
             }
 
-            let ep_offset = get_arg(unsafe { rb_iseq_pc_at_idx(iseq, body) }, 0).as_u32();
+            let ep_offset = get_arg(iseq, unsafe { rb_iseq_pc_at_idx(iseq, body) }, 0).as_u32();
             let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
 
             // Only inline if the local is a parameter (not a method-defined local) as we are indexing args.
@@ -3357,14 +3357,14 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<InsnId>, ci_flags:
             None
         }
         YARVINSN_putnil => Some(IseqReturn::Value(Qnil)),
-        YARVINSN_putobject => Some(IseqReturn::Value(get_arg(unsafe { rb_iseq_pc_at_idx(iseq, body) }, 0))),
+        YARVINSN_putobject => Some(IseqReturn::Value(get_arg(iseq, unsafe { rb_iseq_pc_at_idx(iseq, body) }, 0))),
         YARVINSN_putobject_INT2FIX_0_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(0))),
         YARVINSN_putobject_INT2FIX_1_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(1))),
         // We don't support invokeblock for now. Such ISEQs are likely not used by blocks anyway.
         YARVINSN_putself if captured_opnd.is_none() => Some(IseqReturn::Receiver),
         YARVINSN_opt_invokebuiltin_delegate_leave => {
             let pc = unsafe { rb_iseq_pc_at_idx(iseq, body) };
-            let bf: *const rb_builtin_function = get_arg(pc, 0).as_ptr();
+            let bf: *const rb_builtin_function = get_arg(iseq, pc, 0).as_ptr();
             let argc = unsafe { (*bf).argc } as usize;
             if argc != 0 { return None; }
             let builtin_attrs = unsafe { rb_jit_iseq_builtin_attrs(iseq) };
@@ -3390,7 +3390,7 @@ fn can_direct_invoke_block(flags: u32) -> bool {
 fn iseq_has_literal_block_with_return(iseq: IseqPtr) -> bool {
     use crate::codegen::iseq_any_insn;
     iseq_any_insn(iseq, |pc, opcode| opcode == YARVINSN_send && {
-        let block_iseq: IseqPtr = get_arg(pc, 1).as_iseq();
+        let block_iseq: IseqPtr = get_arg(iseq, pc, 1).as_iseq();
         !block_iseq.is_null() && block_iseq_has_return(block_iseq)
     })
 }
@@ -3398,7 +3398,7 @@ fn iseq_has_literal_block_with_return(iseq: IseqPtr) -> bool {
 /// Return true if the block ISEQ may do a non-local `return`
 fn block_iseq_has_return(iseq: IseqPtr) -> bool {
     crate::codegen::iseq_any_insn(iseq, |pc, opcode| opcode == YARVINSN_throw && {
-        let throw_state = get_arg(pc, 0).as_u32();
+        let throw_state = get_arg(iseq, pc, 0).as_u32();
         throw_state & VM_THROW_STATE_MASK == RUBY_TAG_RETURN && throw_state & VM_THROW_NO_ESCAPE_FLAG == 0
     })
 }
@@ -9993,7 +9993,7 @@ fn iseq_any_throw(iseq: IseqPtr, pred: impl Fn(u32, u32) -> bool) -> bool {
         let pc = unsafe { rb_iseq_pc_at_idx(iseq, insn_idx) };
         let opcode = unsafe { rb_iseq_bare_opcode_at_pc(iseq, pc) } as u32;
         let next_idx = insn_idx + unsafe { rb_jit_insn_len_at(pc) };
-        if opcode == YARVINSN_throw && pred(get_arg(pc, 0).as_u32(), next_idx) {
+        if opcode == YARVINSN_throw && pred(get_arg(iseq, pc, 0).as_u32(), next_idx) {
             return true;
         }
         insn_idx = next_idx;
@@ -10002,8 +10002,8 @@ fn iseq_any_throw(iseq: IseqPtr, pred: impl Fn(u32, u32) -> bool) -> bool {
 }
 
 /// Get YARV instruction argument
-fn get_arg(pc: *const rb_code_t, arg_idx: isize) -> VALUE {
-    unsafe { rb_jit_get_arg(pc, arg_idx.try_into().unwrap()) }
+fn get_arg(iseq: IseqPtr, pc: *const rb_code_t, arg_idx: isize) -> VALUE {
+    unsafe { rb_jit_get_arg(iseq, pc, arg_idx.try_into().unwrap()) }
 }
 
 /// Compute YARV instruction index at relative offset
@@ -10038,11 +10038,11 @@ fn compute_bytecode_info(iseq: *const rb_iseq_t, opt_table: &[u32]) -> BytecodeI
         match opcode {
             YARVINSN_branchunless | YARVINSN_jump | YARVINSN_branchif | YARVINSN_branchnil
             | YARVINSN_branchunless_without_ints | YARVINSN_jump_without_ints | YARVINSN_branchif_without_ints | YARVINSN_branchnil_without_ints => {
-                let offset = get_arg(pc, 0).as_i64();
+                let offset = get_arg(iseq, pc, 0).as_i64();
                 jump_targets.insert(insn_idx_at_offset(insn_idx, offset));
             }
             YARVINSN_opt_new => {
-                let offset = get_arg(pc, 1).as_i64();
+                let offset = get_arg(iseq, pc, 1).as_i64();
                 jump_targets.insert(insn_idx_at_offset(insn_idx, offset));
             }
             YARVINSN_leave | YARVINSN_opt_invokebuiltin_delegate_leave => {
@@ -10245,7 +10245,7 @@ fn polymorphic_arm_summary(buckets: &[ProfiledType]) -> TypeDistributionSummary 
     }
 }
 
-fn invalidates_locals(opcode: u32, pc: *const rb_code_t) -> bool {
+fn invalidates_locals(iseq: IseqPtr, opcode: u32, pc: *const rb_code_t) -> bool {
     match opcode {
         // Control-flow is non-leaf in the interpreter because it can execute arbitrary code on
         // interrupt. But in the JIT, we side-exit if there is a pending interrupt.
@@ -10259,7 +10259,7 @@ fn invalidates_locals(opcode: u32, pc: *const rb_code_t) -> bool {
         | YARVINSN_branchnil_without_ints
         | YARVINSN_leave => false,
         // TODO(max): Read the invokebuiltin target from operands and determine if it's leaf
-        _ => unsafe { !rb_zjit_insn_leaf(opcode as i32, pc) }
+        _ => unsafe { !rb_zjit_insn_leaf(iseq, opcode as i32, pc) }
     }
 }
 
@@ -10536,9 +10536,9 @@ fn add_iseq_to_hir(
             match opcode {
                 YARVINSN_nop => {},
                 YARVINSN_putnil => { state.stack_push(fun.push_insn(block, Insn::Const { val: Const::Value(Qnil) })); },
-                YARVINSN_putobject => { state.stack_push(fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(pc, 0)) })); },
+                YARVINSN_putobject => { state.stack_push(fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(iseq, pc, 0)) })); },
                 YARVINSN_putspecialobject => {
-                    let value_type = SpecialObjectType::from(get_arg(pc, 0).as_u32());
+                    let value_type = SpecialObjectType::from(get_arg(iseq, pc, 0).as_u32());
                     let insn = if value_type == SpecialObjectType::VMCore {
                         Insn::Const { val: Const::Value(unsafe { rb_mRubyVMFrozenCore }) }
                     } else if value_type == SpecialObjectType::Unset {
@@ -10549,12 +10549,12 @@ fn add_iseq_to_hir(
                     state.stack_push(fun.push_insn(block, insn));
                 }
                 YARVINSN_dupstring => {
-                    let val = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(pc, 0)) });
+                    let val = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(iseq, pc, 0)) });
                     let insn_id = fun.push_insn(block, Insn::StringCopy { val, chilled: false, state: exit_id });
                     state.stack_push(insn_id);
                 }
                 YARVINSN_dupchilledstring => {
-                    let val = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(pc, 0)) });
+                    let val = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(iseq, pc, 0)) });
                     let insn_id = fun.push_insn(block, Insn::StringCopy { val, chilled: true, state: exit_id });
                     state.stack_push(insn_id);
                 }
@@ -10565,7 +10565,7 @@ fn add_iseq_to_hir(
                     state.stack_push(insn_id);
                 }
                 YARVINSN_concatstrings => {
-                    let count = get_arg(pc, 0).as_u32();
+                    let count = get_arg(iseq, pc, 0).as_u32();
                     debug_assert!(count > 0, "concatstrings should have arguments");
                     let strings = state.stack_pop_n(count as usize)?;
                     let insn_id = fun.push_insn(block, Insn::StringConcat { strings, state: exit_id });
@@ -10573,20 +10573,20 @@ fn add_iseq_to_hir(
                 }
                 YARVINSN_toregexp => {
                     // First arg contains the options (multiline, extended, ignorecase) used to create the regexp
-                    let opt = get_arg(pc, 0).as_usize();
-                    let count = get_arg(pc, 1).as_usize();
+                    let opt = get_arg(iseq, pc, 0).as_usize();
+                    let count = get_arg(iseq, pc, 1).as_usize();
                     let values = state.stack_pop_n(count)?;
                     let insn_id = fun.push_insn(block, Insn::ToRegexp { opt, values, state: exit_id });
                     state.stack_push(insn_id);
                 }
                 YARVINSN_newarray => {
-                    let count = get_arg(pc, 0).as_usize();
+                    let count = get_arg(iseq, pc, 0).as_usize();
                     let elements = state.stack_pop_n(count)?;
                     state.stack_push(fun.push_insn(block, Insn::NewArray { elements, state: exit_id }));
                 }
                 YARVINSN_opt_newarray_send => {
-                    let count = get_arg(pc, 0).as_usize();
-                    let method = get_arg(pc, 1).as_u32();
+                    let count = get_arg(iseq, pc, 0).as_usize();
+                    let method = get_arg(iseq, pc, 1).as_u32();
                     let (bop, insn) = match method {
                         VM_OPT_NEWARRAY_SEND_MAX => {
                             let elements = state.stack_pop_n(count)?;
@@ -10629,14 +10629,14 @@ fn add_iseq_to_hir(
                     state.stack_push(fun.push_insn(block, insn));
                 }
                 YARVINSN_duparray => {
-                    let val = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(pc, 0)) });
+                    let val = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(iseq, pc, 0)) });
                     let insn_id = fun.push_insn(block, Insn::ArrayDup { val, state: exit_id });
                     state.stack_push(insn_id);
                 }
                 YARVINSN_opt_duparray_send => {
-                    let ary = get_arg(pc, 0);
-                    let method_id = get_arg(pc, 1).as_u64();
-                    let argc = get_arg(pc, 2).as_usize();
+                    let ary = get_arg(iseq, pc, 0);
+                    let method_id = get_arg(iseq, pc, 1).as_u64();
+                    let argc = get_arg(iseq, pc, 2).as_usize();
                     if argc != 1 {
                         break;
                     }
@@ -10655,7 +10655,7 @@ fn add_iseq_to_hir(
                     state.stack_push(insn_id);
                 }
                 YARVINSN_newhash => {
-                    let count = get_arg(pc, 0).as_usize();
+                    let count = get_arg(iseq, pc, 0).as_usize();
                     assert!(count % 2 == 0, "newhash count should be even");
                     let mut elements = vec![];
                     for _ in 0..(count/2) {
@@ -10668,12 +10668,12 @@ fn add_iseq_to_hir(
                     state.stack_push(fun.push_insn(block, Insn::NewHash { elements, state: exit_id }));
                 }
                 YARVINSN_duphash => {
-                    let val = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(pc, 0)) });
+                    let val = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(iseq, pc, 0)) });
                     let insn_id = fun.push_insn(block, Insn::HashDup { val, state: exit_id });
                     state.stack_push(insn_id);
                 }
                 YARVINSN_splatarray => {
-                    let flag = get_arg(pc, 0);
+                    let flag = get_arg(iseq, pc, 0);
                     let result_must_be_mutable = flag.test();
                     let val = state.stack_pop()?;
                     let obj = if result_must_be_mutable {
@@ -10728,7 +10728,7 @@ fn add_iseq_to_hir(
                     state.stack_push(left);
                 }
                 YARVINSN_pushtoarray => {
-                    let count = get_arg(pc, 0).as_usize();
+                    let count = get_arg(iseq, pc, 0).as_usize();
                     let vals = state.stack_pop_n(count)?;
                     let array = state.stack_pop()?;
                     fun.guard_not_frozen(block, array, exit_id);
@@ -10745,9 +10745,9 @@ fn add_iseq_to_hir(
                 }
                 YARVINSN_defined => {
                     // (rb_num_t op_type, VALUE obj, VALUE pushval)
-                    let op_type: defined_type = get_arg(pc, 0).as_usize().try_into().unwrap();
-                    let obj = get_arg(pc, 1);
-                    let pushval = get_arg(pc, 2);
+                    let op_type: defined_type = get_arg(iseq, pc, 0).as_usize().try_into().unwrap();
+                    let obj = get_arg(iseq, pc, 1);
+                    let pushval = get_arg(iseq, pc, 2);
                     let v = state.stack_pop()?;
                     let local_iseq = unsafe { rb_get_iseq_body_local_iseq(iseq) };
                     let insn = if op_type == DEFINED_YIELD && unsafe { rb_get_iseq_body_type(local_iseq) } != ISEQ_TYPE_METHOD {
@@ -10788,8 +10788,8 @@ fn add_iseq_to_hir(
                 }
                 YARVINSN_definedivar => {
                     // (ID id, IVC ic, VALUE pushval)
-                    let id = ID(get_arg(pc, 0).as_u64());
-                    let pushval = get_arg(pc, 2);
+                    let id = ID(get_arg(iseq, pc, 0).as_u64());
+                    let pushval = get_arg(iseq, pc, 2);
                     fn can_optimize(profiled_type: ProfiledType) -> Option<ShapeId> {
                         // Runtime immediates cannot pass the HeapBasicObject guard, so don't
                         // generate unreachable shape branches for profiled immediate buckets.
@@ -10874,8 +10874,8 @@ fn add_iseq_to_hir(
                         fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::TooManyKeywordParameters), recompile: None });
                         break;
                     }
-                    let ep_offset = get_arg(pc, 0).as_u32();
-                    let index = get_arg(pc, 1).as_u64();
+                    let ep_offset = get_arg(iseq, pc, 0).as_u32();
+                    let index = get_arg(iseq, pc, 1).as_u64();
                     let index: u8 = index.try_into().map_err(|_| ParseError::MalformedIseq(insn_idx))?;
                     // Use FrameState to get kw_bits when possible, just like getlocal_WC_0.
                     let val = if ep_escaped {
@@ -10887,21 +10887,21 @@ fn add_iseq_to_hir(
                     state.stack_push(fun.push_insn(block, Insn::FixnumBitCheck { val, index }));
                 }
                 YARVINSN_checkmatch => {
-                    let flag = get_arg(pc, 0).as_u32();
+                    let flag = get_arg(iseq, pc, 0).as_u32();
                     let pattern = state.stack_pop()?;
                     let target = state.stack_pop()?;
                     let result = fun.push_insn(block, Insn::CheckMatch { target, pattern, flag, state: exit_id });
                     state.stack_push(result);
                 }
                 YARVINSN_getconstant => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(iseq, pc, 0).as_u64());
                     let allow_nil = state.stack_pop()?;
                     let klass = state.stack_pop()?;
                     let result = fun.push_insn(block, Insn::GetConstant { klass, id, allow_nil, state: exit_id });
                     state.stack_push(result);
                 }
                 YARVINSN_opt_getconstant_path => {
-                    let ic: *const iseq_inline_constant_cache = get_arg(pc, 0).as_ptr();
+                    let ic: *const iseq_inline_constant_cache = get_arg(iseq, pc, 0).as_ptr();
                     let const_path = unsafe { (*ic).const_path };
                     let ice = unsafe { (*ic).entry };
                     let can_fold = !ice.is_null()
@@ -10936,9 +10936,9 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_once => {
-                    let iseq: *const rb_iseq_t = get_arg(pc, 0).as_ptr();
-                    let once_storage: VALUE = get_arg(pc, 1);
-                    debug_assert!(!iseq.is_null());
+                    let once_iseq: *const rb_iseq_t = get_arg(iseq, pc, 0).as_ptr();
+                    let once_storage: VALUE = get_arg(iseq, pc, 1);
+                    debug_assert!(!once_iseq.is_null());
                     let mut value = Qnil;
                     if unsafe { rb_vm_once_done_value(once_storage, &mut value) } {
                         let val = fun.push_insn(block, Insn::Const { val: Const::Value(value) });
@@ -10949,7 +10949,7 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_branchunless | YARVINSN_branchunless_without_ints => {
-                    let offset = get_arg(pc, 0).as_i64();
+                    let offset = get_arg(iseq, pc, 0).as_i64();
                     if opcode == YARVINSN_branchunless && offset < 0 {
                         fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
                     }
@@ -10976,7 +10976,7 @@ fn add_iseq_to_hir(
                     queue.push_back((state.locals.len(), state.stack_size(), target, target_idx));
                 }
                 YARVINSN_branchif | YARVINSN_branchif_without_ints => {
-                    let offset = get_arg(pc, 0).as_i64();
+                    let offset = get_arg(iseq, pc, 0).as_i64();
                     if opcode == YARVINSN_branchif && offset < 0 {
                         fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
                     }
@@ -11004,7 +11004,7 @@ fn add_iseq_to_hir(
                     queue.push_back((state.locals.len(), state.stack_size(), target, target_idx));
                 }
                 YARVINSN_branchnil | YARVINSN_branchnil_without_ints => {
-                    let offset = get_arg(pc, 0).as_i64();
+                    let offset = get_arg(iseq, pc, 0).as_i64();
                     if opcode == YARVINSN_branchnil && offset < 0 {
                         fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
                     }
@@ -11037,8 +11037,8 @@ fn add_iseq_to_hir(
                     state.stack_pop()?;
                 }
                 YARVINSN_opt_new => {
-                    let cd: *const rb_call_data = get_arg(pc, 0).as_ptr();
-                    let dst = get_arg(pc, 1).as_i64();
+                    let cd: *const rb_call_data = get_arg(iseq, pc, 0).as_ptr();
+                    let dst = get_arg(iseq, pc, 1).as_i64();
 
                     // Check if #new resolves to rb_class_new_instance_pass_kw.
                     // TODO: Guard on a profiled class and add a patch point for #new redefinition
@@ -11068,7 +11068,7 @@ fn add_iseq_to_hir(
                     state.stack_setn(argc + 1, insn_id);
                 }
                 YARVINSN_jump | YARVINSN_jump_without_ints => {
-                    let offset = get_arg(pc, 0).as_i64();
+                    let offset = get_arg(iseq, pc, 0).as_i64();
                     if opcode == YARVINSN_jump && offset < 0 {
                         fun.push_insn(block, Insn::CheckInterrupts { state: exit_id });
                     }
@@ -11081,9 +11081,9 @@ fn add_iseq_to_hir(
                     break;  // Don't enqueue the next block as a successor
                 }
                 opcode @ (YARVINSN_getlocal | YARVINSN_getlocal_WC_0 | YARVINSN_getlocal_WC_1) => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = get_arg(iseq, pc, 0).as_u32();
                     let level = match opcode {
-                        YARVINSN_getlocal => get_arg(pc, 1).as_u32(),
+                        YARVINSN_getlocal => get_arg(iseq, pc, 1).as_u32(),
                         YARVINSN_getlocal_WC_0 => 0,
                         YARVINSN_getlocal_WC_1 => 1,
                         _ => unreachable!()
@@ -11108,9 +11108,9 @@ fn add_iseq_to_hir(
                     }
                 }
                 opcode @ (YARVINSN_setlocal | YARVINSN_setlocal_WC_0 | YARVINSN_setlocal_WC_1) => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
+                    let ep_offset = get_arg(iseq, pc, 0).as_u32();
                     let level = match opcode {
-                        YARVINSN_setlocal => get_arg(pc, 1).as_u32(),
+                        YARVINSN_setlocal => get_arg(iseq, pc, 1).as_u32(),
                         YARVINSN_setlocal_WC_0 => 0,
                         YARVINSN_setlocal_WC_1 => 1,
                         _ => unreachable!(),
@@ -11131,8 +11131,8 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_setblockparam => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
-                    let level = get_arg(pc, 1).as_u32();
+                    let ep_offset = get_arg(iseq, pc, 0).as_u32();
+                    let level = get_arg(iseq, pc, 1).as_u32();
                     let val = state.stack_pop()?;
                     fun.push_insn(block, Insn::SetLocal { val, ep_offset, level, state: exit_id });
                     if level == 0 {
@@ -11153,8 +11153,8 @@ fn add_iseq_to_hir(
                     });
                 }
                 YARVINSN_getblockparamproxy => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
-                    let level = get_arg(pc, 1).as_u32();
+                    let ep_offset = get_arg(iseq, pc, 0).as_u32();
+                    let level = get_arg(iseq, pc, 1).as_u32();
                     let branch_insn_idx = exit_state.insn_idx as u32;
 
                     // `getblockparamproxy` has two semantic paths:
@@ -11274,8 +11274,8 @@ fn add_iseq_to_hir(
                     block = join_block;
                 }
                 YARVINSN_getblockparam => {
-                    let ep_offset = get_arg(pc, 0).as_u32();
-                    let level = get_arg(pc, 1).as_u32();
+                    let ep_offset = get_arg(iseq, pc, 0).as_u32();
+                    let level = get_arg(iseq, pc, 1).as_u32();
                     let branch_insn_idx = exit_state.insn_idx as u32;
 
                     // If the block param is already a Proc (modified), read it from EP.
@@ -11319,7 +11319,7 @@ fn add_iseq_to_hir(
                 YARVINSN_dupn => {
                     // Duplicate the top N element of the stack. As we push, n-1 naturally
                     // points higher in the original stack.
-                    let n = get_arg(pc, 0).as_usize();
+                    let n = get_arg(iseq, pc, 0).as_usize();
                     for _ in 0..n {
                         state.stack_push(state.stack_topn(n-1)?);
                     }
@@ -11331,17 +11331,17 @@ fn add_iseq_to_hir(
                     state.stack_push(left);
                 }
                 YARVINSN_setn => {
-                    let n = get_arg(pc, 0).as_usize();
+                    let n = get_arg(iseq, pc, 0).as_usize();
                     let top = state.stack_top()?;
                     state.stack_setn(n, top);
                 }
                 YARVINSN_topn => {
-                    let n = get_arg(pc, 0).as_usize();
+                    let n = get_arg(iseq, pc, 0).as_usize();
                     let top = state.stack_topn(n)?;
                     state.stack_push(top);
                 }
                 YARVINSN_adjuststack => {
-                    let mut n = get_arg(pc, 0).as_usize();
+                    let mut n = get_arg(iseq, pc, 0).as_usize();
                     while n > 0 {
                         state.stack_pop()?;
                         n -= 1;
@@ -11353,7 +11353,7 @@ fn add_iseq_to_hir(
                     if !fun.guard_bop_not_redefined(block, klass, bop, exit_id) {
                         break;  // End the block
                     }
-                    let recv = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(pc, 0)) });
+                    let recv = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(iseq, pc, 0)) });
                     state.stack_push(recv);
                 }
                 YARVINSN_opt_ary_freeze => {
@@ -11362,7 +11362,7 @@ fn add_iseq_to_hir(
                     if !fun.guard_bop_not_redefined(block, klass, bop, exit_id) {
                         break;  // End the block
                     }
-                    let recv = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(pc, 0)) });
+                    let recv = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(iseq, pc, 0)) });
                     state.stack_push(recv);
                 }
                 YARVINSN_opt_str_freeze => {
@@ -11371,7 +11371,7 @@ fn add_iseq_to_hir(
                     if !fun.guard_bop_not_redefined(block, klass, bop, exit_id) {
                         break;  // End the block
                     }
-                    let recv = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(pc, 0)) });
+                    let recv = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(iseq, pc, 0)) });
                     state.stack_push(recv);
                 }
                 YARVINSN_opt_str_uminus => {
@@ -11380,7 +11380,7 @@ fn add_iseq_to_hir(
                     if !fun.guard_bop_not_redefined(block, klass, bop, exit_id) {
                         break;  // End the block
                     }
-                    let recv = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(pc, 0)) });
+                    let recv = fun.push_insn(block, Insn::Const { val: Const::Value(get_arg(iseq, pc, 0)) });
                     state.stack_push(recv);
                 }
                 YARVINSN_leave => {
@@ -11395,7 +11395,7 @@ fn add_iseq_to_hir(
                     break;  // Don't enqueue the next block as a successor
                 }
                 YARVINSN_throw => {
-                    let throw_state = get_arg(pc, 0).as_u32();
+                    let throw_state = get_arg(iseq, pc, 0).as_u32();
                     let val = state.stack_pop()?;
                     // In a method frame with no covering ensure and no return TracePoint,
                     // `throw TAG_RETURN` returns from this frame like `leave`.
@@ -11478,7 +11478,7 @@ fn add_iseq_to_hir(
                 YARVINSN_opt_send_without_block => {
                     // NB: opt_neq has two cd; get_arg(0) is for eq and get_arg(1) is for neq
                     let cd_idx = if opcode == YARVINSN_opt_neq { 1 } else { 0 };
-                    let cd: *const rb_call_data = get_arg(pc, cd_idx).as_ptr();
+                    let cd: *const rb_call_data = get_arg(iseq, pc, cd_idx).as_ptr();
                     let call_info = unsafe { (*cd).ci };
                     let flags = unsafe { rb_vm_ci_flag(call_info) };
                     if let Err(call_type) = unhandled_call_type(flags) {
@@ -11597,8 +11597,8 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_send => {
-                    let cd: *const rb_call_data = get_arg(pc, 0).as_ptr();
-                    let blockiseq: IseqPtr = get_arg(pc, 1).as_iseq();
+                    let cd: *const rb_call_data = get_arg(iseq, pc, 0).as_ptr();
+                    let blockiseq: IseqPtr = get_arg(iseq, pc, 1).as_iseq();
                     let call_info = unsafe { (*cd).ci };
                     let flags = unsafe { rb_vm_ci_flag(call_info) };
                     if let Err(call_type) = unhandled_call_type(flags) {
@@ -11675,8 +11675,8 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_sendforward => {
-                    let cd: *const rb_call_data = get_arg(pc, 0).as_ptr();
-                    let blockiseq: IseqPtr = get_arg(pc, 1).as_iseq();
+                    let cd: *const rb_call_data = get_arg(iseq, pc, 0).as_ptr();
+                    let blockiseq: IseqPtr = get_arg(iseq, pc, 1).as_iseq();
                     let call_info = unsafe { (*cd).ci };
                     let flags = unsafe { rb_vm_ci_flag(call_info) };
                     let forwarding = (flags & VM_CALL_FORWARDING) != 0;
@@ -11705,7 +11705,7 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_invokesuper => {
-                    let cd: *const rb_call_data = get_arg(pc, 0).as_ptr();
+                    let cd: *const rb_call_data = get_arg(iseq, pc, 0).as_ptr();
                     let call_info = unsafe { (*cd).ci };
                     let flags = unsafe { rb_vm_ci_flag(call_info) };
                     if let Err(call_type) = unhandled_call_type(flags) {
@@ -11720,7 +11720,7 @@ fn add_iseq_to_hir(
                     }
                     let args = state.stack_pop_n(crate::profile::num_arguments_on_stack(cd))?;
                     let recv = state.stack_pop()?;
-                    let blockiseq: IseqPtr = get_arg(pc, 1).as_ptr();
+                    let blockiseq: IseqPtr = get_arg(iseq, pc, 1).as_ptr();
                     // Put locals accessed by the block into frame memory before the call.
                     let send_state = spill_locals_for_block(fun, &mut profiles, block, blockiseq, &exit_state, exit_id, ep_escaped);
                     let result = fun.push_insn(block, Insn::InvokeSuper { recv, cd, blockiseq, args, state: send_state, reason: Uncategorized(opcode.into()) });
@@ -11732,8 +11732,8 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_invokesuperforward => {
-                    let cd: *const rb_call_data = get_arg(pc, 0).as_ptr();
-                    let blockiseq: IseqPtr = get_arg(pc, 1).as_iseq();
+                    let cd: *const rb_call_data = get_arg(iseq, pc, 0).as_ptr();
+                    let blockiseq: IseqPtr = get_arg(iseq, pc, 1).as_iseq();
                     let call_info = unsafe { (*cd).ci };
                     let flags = unsafe { rb_vm_ci_flag(call_info) };
                     let forwarding = (flags & VM_CALL_FORWARDING) != 0;
@@ -11761,7 +11761,7 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_invokeblock => {
-                    let cd: *const rb_call_data = get_arg(pc, 0).as_ptr();
+                    let cd: *const rb_call_data = get_arg(iseq, pc, 0).as_ptr();
                     let call_info = unsafe { (*cd).ci };
                     let flags = unsafe { rb_vm_ci_flag(call_info) };
                     if let Err(call_type) = unhandled_call_type(flags) {
@@ -11855,18 +11855,18 @@ fn add_iseq_to_hir(
                     state.stack_push(result);
                 }
                 YARVINSN_getglobal => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(iseq, pc, 0).as_u64());
                     let result = fun.push_insn(block, Insn::GetGlobal { id, state: exit_id });
                     state.stack_push(result);
                 }
                 YARVINSN_setglobal => {
-                    let id = ID(get_arg(pc, 0).as_u64());
+                    let id = ID(get_arg(iseq, pc, 0).as_u64());
                     let val = state.stack_pop()?;
                     fun.push_insn(block, Insn::SetGlobal { id, val, state: exit_id });
                 }
                 YARVINSN_getinstancevariable => {
-                    let id = ID(get_arg(pc, 0).as_u64());
-                    let ic = get_arg(pc, 1).as_ptr();
+                    let id = ID(get_arg(iseq, pc, 0).as_u64());
+                    let ic = get_arg(iseq, pc, 1).as_ptr();
                     // ic is in arg 1
                     let summary = fun.profile_summary(&profiles, self_param, exit_id);
                     let self_param = fun.guard_heap(block, self_param, exit_id);
@@ -11904,8 +11904,8 @@ fn add_iseq_to_hir(
                     state.stack_push(result);
                 }
                 YARVINSN_setinstancevariable => {
-                    let id = ID(get_arg(pc, 0).as_u64());
-                    let ic: *const iseq_inline_iv_cache_entry = get_arg(pc, 1).as_ptr();
+                    let id = ID(get_arg(iseq, pc, 0).as_u64());
+                    let ic: *const iseq_inline_iv_cache_entry = get_arg(iseq, pc, 1).as_ptr();
                     let val = state.stack_pop()?;
                     let unrefined_self_param = self_param;
                     let summary = fun.profile_summary(&profiles, self_param, exit_id);
@@ -11953,20 +11953,20 @@ fn add_iseq_to_hir(
                     self_param = fun.push_insn(block, Insn::RefineType { val: unrefined_self_param, new_type: types::HeapBasicObject });
                 }
                 YARVINSN_getclassvariable => {
-                    let id = ID(get_arg(pc, 0).as_u64());
-                    let ic = get_arg(pc, 1).as_ptr();
+                    let id = ID(get_arg(iseq, pc, 0).as_u64());
+                    let ic = get_arg(iseq, pc, 1).as_ptr();
                     let result = fun.push_insn(block, Insn::GetClassVar { id, ic, state: exit_id });
                     state.stack_push(result);
                 }
                 YARVINSN_setclassvariable => {
-                    let id = ID(get_arg(pc, 0).as_u64());
-                    let ic = get_arg(pc, 1).as_ptr();
+                    let id = ID(get_arg(iseq, pc, 0).as_u64());
+                    let ic = get_arg(iseq, pc, 1).as_ptr();
                     let val = state.stack_pop()?;
                     fun.push_insn(block, Insn::SetClassVar { id, val, ic, state: exit_id });
                 }
                 YARVINSN_opt_reverse => {
                     // Reverse the order of the top N stack items.
-                    let n = get_arg(pc, 0).as_usize();
+                    let n = get_arg(iseq, pc, 0).as_usize();
                     for i in 0..n/2 {
                         let bottom = state.stack_topn(n - 1 - i)?;
                         let top = state.stack_topn(i)?;
@@ -11975,14 +11975,14 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_newrange => {
-                    let flag = RangeType::from(get_arg(pc, 0).as_u32());
+                    let flag = RangeType::from(get_arg(iseq, pc, 0).as_u32());
                     let high = state.stack_pop()?;
                     let low = state.stack_pop()?;
                     let insn_id = fun.push_insn(block, Insn::NewRange { low, high, flag, state: exit_id });
                     state.stack_push(insn_id);
                 }
                 YARVINSN_invokebuiltin => {
-                    let bf: *const rb_builtin_function = get_arg(pc, 0).as_ptr();
+                    let bf: *const rb_builtin_function = get_arg(iseq, pc, 0).as_ptr();
                     let mut args = vec![];
                     for _ in 0..unsafe { (*bf).argc } {
                         args.push(state.stack_pop()?);
@@ -12009,9 +12009,9 @@ fn add_iseq_to_hir(
                 }
                 YARVINSN_opt_invokebuiltin_delegate |
                 YARVINSN_opt_invokebuiltin_delegate_leave => {
-                    let bf: *const rb_builtin_function = get_arg(pc, 0).as_ptr();
+                    let bf: *const rb_builtin_function = get_arg(iseq, pc, 0).as_ptr();
                     let argc = unsafe { (*bf).argc } as usize;
-                    let index = get_arg(pc, 1).as_usize();
+                    let index = get_arg(iseq, pc, 1).as_usize();
 
                     let mut args = vec![self_param];
                     for &local in state.locals().skip(index).take(argc) {
@@ -12036,7 +12036,7 @@ fn add_iseq_to_hir(
                     state.stack_push(insn_id);
                 }
                 YARVINSN_objtostring => {
-                    let cd: *const rb_call_data = get_arg(pc, 0).as_ptr();
+                    let cd: *const rb_call_data = get_arg(iseq, pc, 0).as_ptr();
                     let argc = crate::profile::num_arguments_on_stack(cd);
                     assert_eq!(0, argc, "objtostring should not have args");
                     let recv = state.stack_pop()?;
@@ -12121,8 +12121,8 @@ fn add_iseq_to_hir(
                     state.stack_push(result);
                 }
                 YARVINSN_getspecial => {
-                    let key = get_arg(pc, 0).as_u64();
-                    let svar = get_arg(pc, 1).as_u64();
+                    let key = get_arg(iseq, pc, 0).as_u64();
+                    let svar = get_arg(iseq, pc, 1).as_u64();
 
                     if svar == 0 {
                         // TODO: Handle non-backref
@@ -12142,8 +12142,8 @@ fn add_iseq_to_hir(
                     }
                 }
                 YARVINSN_expandarray => {
-                    let num = get_arg(pc, 0).as_u64();
-                    let flag = get_arg(pc, 1).as_u64();
+                    let num = get_arg(iseq, pc, 0).as_u64();
+                    let flag = get_arg(iseq, pc, 1).as_u64();
                     if flag != 0 && flag != 1 {
                         // Post arguments (0x02 and 0x03) are not supported.
                         fun.push_insn(block, Insn::SideExit { state: exit_id, reason: Box::new(SideExitReason::UnhandledYARVInsn(opcode)), recompile: None });
@@ -12222,7 +12222,7 @@ fn add_iseq_to_hir(
             // Patch point right after the call rather than lazily at the next local access:
             // a lazy flag needs dataflow to be correct at merge points and can emit duplicates.
             if !ep_escaped && !state.locals.is_empty() && insn_idx < iseq_size
-                && invalidates_locals(opcode, pc) {
+                && invalidates_locals(iseq, opcode, pc) {
                 fun.gen_post_send_no_ep_escape_patch_point(block, &state, insn_idx);
             }
 

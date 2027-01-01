@@ -334,6 +334,7 @@ fn main() {
         .allowlist_function("rb_get_ec_cfp")
         .allowlist_function("rb_get_cfp_iseq")
         .allowlist_function("rb_cfp_code_for")
+        .allowlist_function("rb_cfp_memo_for")
         .allowlist_function("rb_jit_captured_iseq")
         .allowlist_function("rb_get_cfp_pc")
         .allowlist_function("rb_get_cfp_sp")

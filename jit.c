@@ -136,14 +136,11 @@ rb_jit_insn_len_at(const rb_code_t *pc)
     return rb_iseq_insn_bytesize(pc);
 }
 
-// Operand n of the instruction at pc.
+// Operand n of the instruction at pc, which is in iseq's code.
 VALUE
-rb_jit_get_arg(const rb_code_t *pc, int n)
+rb_jit_get_arg(const rb_iseq_t *iseq, const rb_code_t *pc, int n)
 {
-#if USE_YJIT || USE_ZJIT
-# error "memo operands are base relative: the JITs do not support that yet"
-#endif
-    rb_bug("rb_jit_get_arg: no JIT");
+    return rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), pc, n);
 }
 
 rb_len_t
@@ -485,6 +482,7 @@ rb_get_ec_cfp(const rb_execution_context_t *ec)
 }
 
 const void *rb_cfp_code_for(const rb_iseq_t *iseq);
+const void *rb_cfp_memo_for(const rb_iseq_t *iseq);
 
 const rb_iseq_t *
 rb_jit_captured_iseq(const struct rb_captured_block *captured)
@@ -497,6 +495,13 @@ const void *
 rb_cfp_code_for(const rb_iseq_t *iseq)
 {
     return rb_cfp_code_of(iseq);
+}
+
+/* What a frame running iseq holds in cfp->memo. */
+const void *
+rb_cfp_memo_for(const rb_iseq_t *iseq)
+{
+    return vm_memo_base_for(rb_cfp_code_of(iseq));
 }
 
 const rb_iseq_t *

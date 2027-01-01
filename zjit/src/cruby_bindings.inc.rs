@@ -1375,6 +1375,7 @@ pub struct rb_control_frame_struct {
     pub ep: *const VALUE,
     pub block_code: *const ::std::os::raw::c_void,
     pub jit_return: *mut ::std::os::raw::c_void,
+    pub memo: *const ::std::os::raw::c_char,
 }
 pub type rb_control_frame_t = rb_control_frame_struct;
 #[repr(C)]
@@ -2420,7 +2421,11 @@ unsafe extern "C" {
     pub fn rb_zjit_defined_ivar(obj: VALUE, id: ID, pushval: VALUE) -> VALUE;
     pub fn rb_zjit_method_tracing_currently_enabled() -> bool;
     pub fn rb_zjit_iseq_tracing_currently_enabled() -> bool;
-    pub fn rb_zjit_insn_leaf(insn: ::std::os::raw::c_int, pc: *const rb_code_t) -> bool;
+    pub fn rb_zjit_insn_leaf(
+        iseq: *const rb_iseq_t,
+        insn: ::std::os::raw::c_int,
+        pc: *const rb_code_t,
+    ) -> bool;
     pub fn rb_zjit_iseq_params(iseq: *const rb_iseq_t) -> rb_iseq_parameters;
     pub fn rb_zjit_local_id(iseq: *const rb_iseq_t, idx: ::std::os::raw::c_uint) -> ID;
     pub fn rb_zjit_iseq_ensure_covers_p(
@@ -2484,7 +2489,11 @@ unsafe extern "C" {
     ) -> ::std::os::raw::c_int;
     pub fn rb_jit_insn_at(pc: *const rb_code_t) -> ::std::os::raw::c_int;
     pub fn rb_jit_insn_len_at(pc: *const rb_code_t) -> ::std::os::raw::c_uint;
-    pub fn rb_jit_get_arg(pc: *const rb_code_t, n: ::std::os::raw::c_int) -> VALUE;
+    pub fn rb_jit_get_arg(
+        iseq: *const rb_iseq_t,
+        pc: *const rb_code_t,
+        n: ::std::os::raw::c_int,
+    ) -> VALUE;
     pub fn rb_RSTRING_LEN(str_: VALUE) -> rb_len_t;
     pub fn rb_RSTRING_PTR(str_: VALUE) -> *mut ::std::os::raw::c_char;
     pub fn rb_insn_name(insn: VALUE) -> *const ::std::os::raw::c_char;
@@ -2554,6 +2563,7 @@ unsafe extern "C" {
     pub fn rb_get_iseq_body_param_opt_table(iseq: *const rb_iseq_t) -> *const VALUE;
     pub fn rb_get_ec_cfp(ec: *const rb_execution_context_t) -> *mut rb_control_frame_struct;
     pub fn rb_cfp_code_for(iseq: *const rb_iseq_t) -> *const ::std::os::raw::c_void;
+    pub fn rb_cfp_memo_for(iseq: *const rb_iseq_t) -> *const ::std::os::raw::c_void;
     pub fn rb_jit_captured_iseq(captured: *const rb_captured_block) -> *const rb_iseq_t;
     pub fn rb_get_cfp_iseq(cfp: *mut rb_control_frame_struct) -> *const rb_iseq_t;
     pub fn rb_get_cfp_pc(cfp: *mut rb_control_frame_struct) -> *mut rb_code_t;

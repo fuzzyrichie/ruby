@@ -4104,6 +4104,7 @@ c_callable! {
             let pc = unsafe { rb_iseq_pc_at_idx(iseq, entry_insn_idx) };
             unsafe { rb_set_cfp_pc(cfp, pc) };
             unsafe { (*cfp)._code = rb_cfp_code_for(iseq) };
+            unsafe { (*cfp).memo = rb_cfp_memo_for(iseq) as *const ::std::os::raw::c_char };
             unsafe { (*cfp).jit_return = std::ptr::null_mut() };
             unsafe { (*cfp).block_code = std::ptr::null() };
             let ec_cfp = unsafe { ec.byte_add(RUBY_OFFSET_EC_CFP as usize) as *mut CfpPtr };

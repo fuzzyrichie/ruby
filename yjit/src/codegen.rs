@@ -185,7 +185,7 @@ impl<'a> JITState<'a> {
 
     pub fn get_arg(&self, arg_idx: isize) -> VALUE {
         #[cfg(not(test))]
-        return unsafe { rb_jit_get_arg(self.pc, arg_idx.try_into().unwrap()) };
+        return unsafe { rb_jit_get_arg(self.iseq, self.pc, arg_idx.try_into().unwrap()) };
 
         // Tests don't link against CRuby, and fake the code with an array of VALUEs.
         #[cfg(test)]
@@ -6941,6 +6941,11 @@ fn gen_push_frame(
         0.into()
     };
     asm.mov(cfp_opnd(RUBY_OFFSET_CFP_ISEQ), iseq);
+    // Only the interpreter's handlers for Ruby code read this.
+    if let Some(iseq) = frame.iseq {
+        let memo = unsafe { rb_cfp_memo_for(iseq) } as *const u8;
+        asm.mov(cfp_opnd(RUBY_OFFSET_CFP_MEMO), Opnd::const_ptr(memo));
+    }
     asm.mov(cfp_opnd(RUBY_OFFSET_CFP_SELF), frame.recv);
     asm.mov(cfp_opnd(RUBY_OFFSET_CFP_BLOCK_CODE), 0.into());
 
@@ -7585,7 +7590,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
                 return None;
             }
 
-            let ep_offset = unsafe { rb_jit_get_arg(rb_iseq_pc_at_idx(iseq, body), 0) }.as_u32();
+            let ep_offset = unsafe { rb_jit_get_arg(iseq, rb_iseq_pc_at_idx(iseq, body), 0) }.as_u32();
             let local_idx = ep_offset_to_local_idx(iseq, ep_offset);
 
             // Only inline getlocal on a parameter. DCE in the IESQ builder can
@@ -7608,7 +7613,7 @@ fn iseq_get_return_value(iseq: IseqPtr, captured_opnd: Option<Opnd>, block: Opti
             return None;
         }
         YARVINSN_putnil => Some(IseqReturn::Value(Qnil)),
-        YARVINSN_putobject => Some(IseqReturn::Value(unsafe { rb_jit_get_arg(rb_iseq_pc_at_idx(iseq, body), 0) })),
+        YARVINSN_putobject => Some(IseqReturn::Value(unsafe { rb_jit_get_arg(iseq, rb_iseq_pc_at_idx(iseq, body), 0) })),
         YARVINSN_putobject_INT2FIX_0_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(0))),
         YARVINSN_putobject_INT2FIX_1_ => Some(IseqReturn::Value(VALUE::fixnum_from_usize(1))),
         // We don't support invokeblock for now. Such ISEQs are likely not used by blocks anyway.

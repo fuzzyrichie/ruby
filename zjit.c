@@ -373,14 +373,14 @@ rb_zjit_iseq_tracing_currently_enabled(void)
 }
 
 bool
-rb_zjit_insn_leaf(int insn, const rb_code_t *pc)
+rb_zjit_insn_leaf(const rb_iseq_t *iseq, int insn, const rb_code_t *pc)
 {
     VALUE opes[8];
     const int count = insn_len(insn) - 1;
 
     RUBY_ASSERT(count <= (int)numberof(opes));
     for (int i = 0; i < count; i++) {
-        opes[i] = rb_iseq_operand(pc, i);
+        opes[i] = rb_iseq_operand((const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq)), pc, i);
     }
     return insn_leaf(insn, opes);
 }

@@ -29,7 +29,7 @@ impl Profiler {
 
     // Get an instruction operand that sits next to the opcode at PC.
     fn insn_opnd(&self, idx: usize) -> VALUE {
-        unsafe { rb_jit_get_arg(get_cfp_pc(self.cfp), idx.try_into().unwrap()) }
+        unsafe { rb_jit_get_arg(self.iseq, get_cfp_pc(self.cfp), idx.try_into().unwrap()) }
     }
 
     // Peek at the nth topmost value on the Ruby stack.

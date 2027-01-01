@@ -235,7 +235,8 @@ rb_yjit_builtin_function(const rb_iseq_t *iseq)
 {
     if (invokebuiltin_delegate_leave_p(iseq)) {
         const rb_code_t *const header = ISEQ_BODY(iseq)->iseq_encoded;
-        return (const struct rb_builtin_function *)rb_iseq_operand(header + rb_iseq_insn_bytesize(header), 0);
+        const char *const memo = (const char *)rb_iseq_jit_cell(ISEQ_BODY(iseq));
+        return (const struct rb_builtin_function *)rb_iseq_operand(memo, header + rb_iseq_insn_bytesize(header), 0);
     }
     else {
         return NULL;
