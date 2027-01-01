@@ -14326,7 +14326,7 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     const bool prism = (bool)ibf_load_small_value(load, &reading_pos);
 
     const bool has_parent = parent_iseq_index != -1 || (iseq_index == 0 && load->root_has_parent);
-    struct rb_iseq_constant_body *load_body = ISEQ_BODY(iseq) = rb_iseq_constant_body_alloc(has_parent);
+    struct rb_iseq_constant_body *load_body = rb_iseq_body_init(iseq, has_parent);
 
     // setup fname and dummy frame
     if (load->pathobj && load->pathobj_index == location_pathobj_index) {

@@ -146,7 +146,7 @@ struct MEMO {
  * refer to is marked through a holder object for each run of
  * RB_ISEQ_HOLDER_SLOTS of them. */
 #define RB_ISEQ_SPACE_BYTES  ((size_t)1 << 30) /* of addresses, not of memory */
-#define RB_ISEQ_SLOT_BYTES   ((size_t)32)
+#define RB_ISEQ_SLOT_BYTES   ((size_t)160)
 #define RB_ISEQ_HOLDER_SLOTS 64
 #define RB_ISEQ_HOLDER_COUNT (RB_ISEQ_SPACE_BYTES / (RB_ISEQ_SLOT_BYTES * RB_ISEQ_HOLDER_SLOTS))
 

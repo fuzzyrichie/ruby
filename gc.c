@@ -6229,7 +6229,7 @@ rb_method_type_name(rb_method_type_t type)
 static void
 rb_raw_iseq_info(char *const buff, const size_t buff_size, const rb_iseq_t *iseq)
 {
-    if (buff_size > 0 && ISEQ_BODY(iseq) && ISEQ_BODY(iseq)->location.label && !RB_TYPE_P(ISEQ_PATHOBJ(ISEQ_BODY(iseq)), T_MOVED)) {
+    if (buff_size > 0 && ISEQ_BODY(iseq)->location.label && !RB_TYPE_P(ISEQ_PATHOBJ(ISEQ_BODY(iseq)), T_MOVED)) {
         VALUE path = rb_iseq_path(iseq);
         int n = ISEQ_BODY(iseq)->location.first_lineno;
         VALUE label = ISEQ_BODY(iseq)->location.label;

@@ -579,6 +579,7 @@ struct rb_iseq_constant_body {
     bool has_parent : 1; // allocated as a struct rb_iseq_body_and_parent_link
     bool has_catch_table : 1; // the code block has a slot for it
     bool has_literals : 1; // the code block has literal pools and their counts
+    bool parts_compacted : 1; // what the body owns is in one allocation, see rb_iseq_compact()
 
     /* Read with iseq_body_iseq_size() and friends. If any size doesn't fit, all of them are
      * in the tail of variable instead. */
@@ -1097,14 +1098,12 @@ void rb_iseq_param_set(struct rb_iseq_constant_body *body, const struct rb_iseq_
 struct rb_iseq_param_keyword *rb_iseq_param_add_keyword(struct rb_iseq_constant_body *body, bool rest);
 void rb_iseq_param_pack(struct rb_iseq_constant_body *body);
 
-/* T_IMEMO/iseq */
-/* typedef rb_iseq_t is in method.h */
+/* The one record of a method, block or other unit of code: not a GC object, see
+ * internal/imemo.h.  typedef rb_iseq_t is in method.h */
 struct rb_iseq_struct {
-    VALUE flags; /* 1 */
+    VALUE flags; /* the type tag, and the ISeq's own bits */
 
-    struct rb_iseq_constant_body *body;  /* 2 */
-
-    union { /* 3, 4 words */
+    union {
         struct iseq_compile_data *compile_data; /* used at compile time */
 
         struct {
@@ -1120,6 +1119,10 @@ struct rb_iseq_struct {
 #endif
         } exec;
     } aux;
+
+    /* last: an ISeq with a parent has its struct rb_iseq_parent_link after it,
+     * then room for the line info pointer */
+    struct rb_iseq_constant_body body;
 };
 
 #if USE_YJIT || USE_ZJIT
@@ -1135,7 +1138,7 @@ struct rb_iseq_jit_data {
 };
 #endif
 
-#define ISEQ_BODY(iseq) ((iseq)->body)
+#define ISEQ_BODY(iseq) ((struct rb_iseq_constant_body *)&(iseq)->body)
 
 static inline struct rb_iseq_parent_link *
 ISEQ_PARENT_LINK(const struct rb_iseq_constant_body *body)
@@ -1170,7 +1173,8 @@ const rb_iseq_t *rb_iseq_complete(const rb_iseq_t *iseq);
 static inline const rb_iseq_t *
 rb_iseq_check(const rb_iseq_t *iseq)
 {
-    if (USE_LAZY_LOAD && ISEQ_BODY(iseq) == NULL) {
+    /* rb_iseq_body_init() sets the parameter word, so a stub's is still zero */
+    if (USE_LAZY_LOAD && !ISEQ_BODY(iseq)->param.bits) {
         rb_iseq_complete((rb_iseq_t *)iseq);
     }
     return iseq;
@@ -2193,7 +2197,7 @@ rb_obj_is_iseq(VALUE iseq)
 static inline const void *
 rb_cfp_code_of(const rb_iseq_t *iseq)
 {
-    return (const void *)((uintptr_t)iseq->body->iseq_encoded | CFP_CODE_TAG);
+    return (const void *)((uintptr_t)ISEQ_BODY(iseq)->iseq_encoded | CFP_CODE_TAG);
 }
 
 static inline bool

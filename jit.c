@@ -749,9 +749,7 @@ void
 rb_iseq_reset_jit_func(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    if (ISEQ_BODY(iseq)) {
-        if (ISEQ_BODY(iseq)->iseq_encoded) *rb_iseq_jit_cell(ISEQ_BODY(iseq)) = NULL;
-    }
+    if (ISEQ_BODY(iseq)->iseq_encoded) *rb_iseq_jit_cell(ISEQ_BODY(iseq)) = NULL;
     struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
     if (jit_data) {
         jit_data->jit_exception = NULL;
@@ -783,7 +781,7 @@ for_each_iseq_i(rb_iseq_t *iseq, void *data)
 
     // A failed ibf load can leave an iseq without a body, and one still being
     // built has no JIT state to visit.
-    if (ISEQ_BODY(iseq) && ISEQ_EXECUTABLE_P(iseq)) {
+    if (ISEQ_EXECUTABLE_P(iseq)) {
         callback_data->callback(iseq, callback_data->data);
     }
 }

@@ -466,12 +466,6 @@ rb_iseq_heap_usable_size(const void *ptr)
     return rb_iseq_heap_memsize(ptr) - header;
 }
 
-int
-rb_iseq_heap_contains(const void *block, const void *ptr)
-{
-    return (uintptr_t)ptr - (uintptr_t)block < rb_iseq_heap_usable_size(block);
-}
-
 void *
 rb_iseq_heap_alloc(size_t size)
 {

@@ -260,7 +260,8 @@ VALUE rb_iseq_holders[RB_ISEQ_HOLDER_COUNT];
 static rb_atomic_t iseq_holder_count;
 static size_t iseq_space_committed; /* under segment_lock */
 
-STATIC_ASSERT(iseq_slot_size, sizeof(struct rb_iseq_struct) <= RB_ISEQ_SLOT_BYTES);
+STATIC_ASSERT(iseq_slot_size, offsetof(struct rb_iseq_struct, body) +
+              sizeof(struct rb_iseq_body_and_parent_link) + sizeof(uint8_t *) <= RB_ISEQ_SLOT_BYTES);
 
 static const rb_data_type_t iseq_holder_type = {
     "ruby/iseq_holder",

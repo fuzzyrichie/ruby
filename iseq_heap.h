@@ -22,8 +22,6 @@ void rb_iseq_heap_free(void *ptr);
 void rb_iseq_heap_free_many(const void *const *ptrs, int n);
 /* Bytes usable at ptr: at least what was asked for. */
 size_t rb_iseq_heap_usable_size(const void *ptr);
-/* Whether ptr points into the block which starts at block. */
-int rb_iseq_heap_contains(const void *block, const void *ptr);
 /* Bytes of the heap taken by ptr, including its header. */
 size_t rb_iseq_heap_memsize(const void *ptr);
 
