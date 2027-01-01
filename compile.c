@@ -2274,7 +2274,6 @@ iseq_set_local_table(rb_iseq_t *iseq, const rb_ast_id_table_t *tbl, const NODE *
     }
 
     ISEQ_BODY(iseq)->local_table_size = size;
-    rb_iseq_check_weakly_referenced(iseq);
 
     if (size > 0) {
         ID *ids = rb_iseq_local_table_alloc(size, iseq_kw_default_values_size(ISEQ_BODY(iseq)));
@@ -6811,8 +6810,7 @@ make_name_for_block(const rb_iseq_t *orig_iseq)
         }
     }
 
-    VALUE label = iseq == rb_iseq_freed_root ?
-        rb_iseq_freed_local_label(orig_iseq) : ISEQ_BODY(iseq)->location.label;
+    VALUE label = ISEQ_BODY(iseq)->location.label;
 
     if (level == 1) {
         return rb_sprintf("block in %"PRIsVALUE, label);
@@ -12788,7 +12786,6 @@ rb_iseq_build_from_ary(rb_iseq_t *iseq, VALUE misc, VALUE locals, VALUE params,
     len = RARRAY_LENINT(locals);
     ISEQ_BODY(iseq)->local_table_size = len;
     ISEQ_BODY(iseq)->local_table = tbl = len > 0 ? rb_iseq_local_table_alloc(len, 0) : NULL;
-    rb_iseq_check_weakly_referenced(iseq);
 
     for (i = 0; i < len; i++) {
         VALUE lv = RARRAY_AREF(locals, i);
@@ -14409,7 +14406,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
     param.post_num = param_post_num;
     param.block_start = param_block_start;
     load_body->local_table_size = local_table_size;
-    rb_iseq_check_weakly_referenced(iseq);
 
     // variable is NULL from ZALLOC; only allocate if flip_count is non-zero.
     if (variable_flip_count) {
@@ -14448,7 +14444,6 @@ ibf_load_iseq_each(struct ibf_load *load, rb_iseq_t *iseq, ibf_offset_t offset)
         struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(load_body);
         RB_OBJ_WRITE(iseq, &link->parent_iseq, parent_iseq);
         RB_OBJ_WRITE(iseq, &link->local_iseq, local_iseq);
-        rb_iseq_declare_weak_iseq_holder(iseq);
     }
     else {
         RUBY_ASSERT(local_iseq == iseq);
@@ -15758,7 +15753,6 @@ rb_iseq_dup_with_independent_caches(const rb_iseq_t *src_root)
             struct rb_iseq_variable *v = rb_iseq_variable_ensure(copy);
             RB_OBJ_WRITE(copy, &v->script_lines, sl);
             RB_OBJ_WRITE(copy, &v->coverage, cov);
-            if (!NIL_P(sl)) FL_UNSET_RAW((VALUE)copy, ISEQ_WEAKLY_REFERENCED);
         }
 
         if (i == 0) {
@@ -15778,7 +15772,6 @@ rb_iseq_dup_with_independent_caches(const rb_iseq_t *src_root)
         struct rb_iseq_constant_body *cb = ISEQ_BODY(copy);
         if (cb->has_parent) {
             FL_UNSET_RAW((VALUE)copy, RUBY_FL_WEAK_REFERENCE);
-            rb_iseq_declare_weak_iseq_holder(copy);
         }
     }
 

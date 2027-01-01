@@ -9,8 +9,6 @@
 
 size_t rb_iseq_memsize(const rb_iseq_t *iseq);
 void rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool reference_updating);
-void rb_iseq_mark_and_move_ancestor(const struct rb_gc_mark_ctx *ctx, VALUE holder, rb_iseq_t **ptr, bool reference_updating);
-void rb_iseq_free(const rb_iseq_t *iseq);
 
 ID
 rb_imemo_callinfo_mid(VALUE obj)
@@ -487,8 +485,6 @@ rb_imemo_mark_and_move(const struct rb_gc_mark_ctx *ctx, VALUE obj, bool referen
                 rb_gc_mark_and_move_ctx(ctx, (VALUE *)&env->env[i]);
             }
 
-            rb_iseq_mark_and_move_ancestor(ctx, obj, &env->iseq, reference_updating);
-
             if (VM_ENV_LOCAL_P(env->ep) && VM_ENV_BOXED_P(env->ep)) {
                 const rb_box_t *box = VM_ENV_BOX(env->ep);
                 if (BOX_USER_P(box)) {
@@ -519,8 +515,7 @@ rb_imemo_mark_and_move(const struct rb_gc_mark_ctx *ctx, VALUE obj, bool referen
         break;
       }
       case imemo_iseq:
-        rb_iseq_mark_and_move(ctx, (rb_iseq_t *)obj, reference_updating);
-        break;
+        rb_bug("an iseq in the GC heap");
       case imemo_memo: {
         struct MEMO *memo = (struct MEMO *)obj;
 
@@ -685,8 +680,7 @@ rb_imemo_free(VALUE obj)
         RB_DEBUG_COUNTER_INC(obj_imemo_ifunc);
         break;
       case imemo_iseq:
-        rb_iseq_free((rb_iseq_t *)obj);
-        RB_DEBUG_COUNTER_INC(obj_imemo_iseq);
+        rb_bug("an iseq in the GC heap");
 
         break;
       case imemo_memo:

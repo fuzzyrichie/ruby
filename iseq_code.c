@@ -15,6 +15,7 @@
 #include "iseq.h"
 #include "builtin.h"
 #include "iseq_code.h"
+#include "ractor_core.h"
 
 #include "insns.inc"
 #include "insns_info.inc"
@@ -252,11 +253,106 @@ int16_t rb_iseq_insn_opcode[2][ISEQ_INSN_MAX];
 uint16_t rb_iseq_opcode_insn[0x10000];
 #endif
 
+/* The space of rb_iseq_address_p().  Slots are handed out a holder's worth at a
+ * time to a Ractor, so that a holder's objects are mostly one Ractor's. */
+char *rb_iseq_space;
+VALUE rb_iseq_holders[RB_ISEQ_HOLDER_COUNT];
+static rb_atomic_t iseq_holder_count;
+static size_t iseq_space_committed; /* under segment_lock */
+
+STATIC_ASSERT(iseq_slot_size, sizeof(struct rb_iseq_struct) <= RB_ISEQ_SLOT_BYTES);
+
+static const rb_data_type_t iseq_holder_type = {
+    "ruby/iseq_holder",
+    { rb_gc_iseq_holder_mark, RUBY_TYPED_NEVER_FREE, NULL, rb_gc_iseq_holder_compact, },
+    0, 0, RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_WB_PROTECTED
+};
+
+static void
+iseq_space_init(void)
+{
+    void *p = mmap(NULL, RB_ISEQ_SPACE_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) rb_bug("cannot reserve addresses for iseqs");
+    rb_iseq_space = p;
+}
+
+static bool
+iseq_space_commit(size_t bytes)
+{
+    bool ok = true;
+    segment_lock();
+    while (ok && iseq_space_committed < bytes) {
+        const size_t step = iseq_space_committed ? iseq_space_committed : SEGMENT_FIRST_BLOCK;
+        ok = mprotect(rb_iseq_space + iseq_space_committed, step, PROT_READ | PROT_WRITE) == 0;
+        if (ok) iseq_space_committed += step;
+    }
+    segment_unlock();
+    return ok;
+}
+
+/* A zeroed slot, which the holder skips until its flags are set */
+struct rb_iseq_struct *
+rb_iseq_slot_alloc(void)
+{
+    rb_ractor_t *const r = GET_RACTOR();
+
+    while (r->iseq_slot_next == r->iseq_slot_end) {
+        const size_t holder = RUBY_ATOMIC_FETCH_ADD(iseq_holder_count, 1);
+        const size_t first = holder * RB_ISEQ_HOLDER_SLOTS;
+        if (holder >= RB_ISEQ_HOLDER_COUNT ||
+            !iseq_space_commit((first + RB_ISEQ_HOLDER_SLOTS) * RB_ISEQ_SLOT_BYTES)) {
+            rb_memerror();
+        }
+        VALUE obj = TypedData_Wrap_Struct(0, &iseq_holder_type, rb_iseq_space + first * RB_ISEQ_SLOT_BYTES);
+        RB_OBJ_SET_SHAREABLE(obj);
+        rb_iseq_holders[holder] = obj;
+        /* this may have run other Ruby threads, which then took a run too */
+        if (r->iseq_slot_next == r->iseq_slot_end) {
+            r->iseq_slot_next = first;
+            r->iseq_slot_end = first + RB_ISEQ_HOLDER_SLOTS;
+        }
+    }
+    return (struct rb_iseq_struct *)(rb_iseq_space + r->iseq_slot_next++ * RB_ISEQ_SLOT_BYTES);
+}
+
+void
+rb_iseq_holder_mark_and_move(const struct rb_gc_mark_ctx *ctx, void *first, bool reference_updating)
+{
+    for (int i = 0; i < RB_ISEQ_HOLDER_SLOTS; i++) {
+        rb_iseq_t *iseq = (rb_iseq_t *)((char *)first + i * RB_ISEQ_SLOT_BYTES);
+        if (iseq->flags) rb_iseq_mark_and_move(ctx, iseq, reference_updating);
+    }
+}
+
+/* The holders are the only roots of what ISeqs refer to */
+void
+rb_iseq_space_mark(void)
+{
+    const size_t count = RUBY_ATOMIC_LOAD(iseq_holder_count);
+    for (size_t i = 0; i < count && i < RB_ISEQ_HOLDER_COUNT; i++) {
+        if (rb_iseq_holders[i]) rb_gc_mark(rb_iseq_holders[i]);
+    }
+}
+
+/* Call func with every ISeq there is.  The others must be stopped. */
+void
+rb_iseq_each(void (*func)(rb_iseq_t *iseq, void *data), void *data)
+{
+    for (size_t h = 0; h < RUBY_ATOMIC_LOAD(iseq_holder_count) && h < RB_ISEQ_HOLDER_COUNT; h++) {
+        if (!rb_iseq_holders[h]) continue;
+        for (int i = 0; i < RB_ISEQ_HOLDER_SLOTS; i++) {
+            rb_iseq_t *iseq = (rb_iseq_t *)(rb_iseq_space + (h * RB_ISEQ_HOLDER_SLOTS + i) * RB_ISEQ_SLOT_BYTES);
+            if (iseq->flags) func(iseq, data);
+        }
+    }
+}
+
 /* Must run before any iseq is compiled. */
 void
 rb_vm_encoded_insn_data_table_init(void)
 {
     segments_init();
+    iseq_space_init();
 #if OPT_DIRECT_THREADED_CODE
     const int *const *offsets = rb_vm_insn_offset_tables();
     int min = offsets[0][0], max = offsets[0][0];

@@ -775,28 +775,17 @@ struct iseq_callback_data {
     void *data;
 };
 
-// Heap-walking callback for rb_jit_for_each_iseq
-static int
-for_each_iseq_i(void *vstart, void *vend, size_t stride, void *data)
+// Callback of rb_iseq_each() for rb_jit_for_each_iseq
+static void
+for_each_iseq_i(rb_iseq_t *iseq, void *data)
 {
     const struct iseq_callback_data *callback_data = (struct iseq_callback_data *)data;
-    VALUE v = (VALUE)vstart;
-    for (; v != (VALUE)vend; v += stride) {
-        void *ptr = rb_asan_poisoned_object_p(v);
-        rb_asan_unpoison_object(v, false);
 
-        // A failed ibf load can leave an iseq without a body, and one still being
-        // built has no JIT state to visit.
-        if (rb_obj_is_iseq(v) && ISEQ_EXECUTABLE_P(v)) {
-            rb_iseq_t *iseq = (rb_iseq_t *)v;
-            callback_data->callback(iseq, callback_data->data);
-        }
-
-        if (ptr) {
-            rb_asan_poison_object(v);
-        }
+    // A failed ibf load can leave an iseq without a body, and one still being
+    // built has no JIT state to visit.
+    if (ISEQ_BODY(iseq) && ISEQ_EXECUTABLE_P(iseq)) {
+        callback_data->callback(iseq, callback_data->data);
     }
-    return 0;
 }
 
 uint32_t
@@ -975,12 +964,15 @@ rb_jit_reserve_addr_space(uint32_t mem_size)
 #endif
 }
 
-// Walk all ISEQs in the heap and invoke the callback - shared between YJIT and ZJIT
+// Walk all ISEQs and invoke the callback - shared between YJIT and ZJIT
 void
 rb_jit_for_each_iseq(rb_iseq_callback callback, void *data)
 {
     struct iseq_callback_data callback_data = { .callback = callback, .data = data };
-    rb_objspace_each_objects(for_each_iseq_i, (void *)&callback_data);
+    RB_VM_LOCKING() {
+        rb_vm_barrier();
+        rb_iseq_each(for_each_iseq_i, (void *)&callback_data);
+    }
 }
 
 #ifdef _WIN32

@@ -1313,7 +1313,6 @@ vm_make_env_each(const rb_execution_context_t * const ec, rb_control_frame_t *co
     env_ep[VM_ENV_DATA_INDEX_ENV] = (VALUE)env;
 
     env->iseq = (rb_iseq_t *)(VM_FRAME_RUBYFRAME_P(cfp) ? iseq : NULL);
-    rb_iseq_declare_weak_holder((VALUE)env, env->iseq);
     env->ep = env_ep;
     env->env = env_body;
     env->env_size = env_size;
@@ -3917,6 +3916,7 @@ rb_vm_mark(void *ptr)
     RUBY_GC_INFO("-------------------------------------------------\n");
     if (ptr) {
         rb_vm_t *vm = ptr;
+        rb_iseq_space_mark();
         rb_ractor_t *r = 0;
         long i;
 

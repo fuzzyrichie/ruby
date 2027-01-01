@@ -141,6 +141,35 @@ struct MEMO {
 #define IMEMO_NEW(T, type, v0) ((T *)rb_imemo_new((type), (v0), sizeof(T), false))
 #define SHAREABLE_IMEMO_NEW(T, type, v0) ((T *)rb_imemo_new((type), (v0), sizeof(T), true))
 
+/* ISeqs are not GC objects.  They are allocated in one reserved range of
+ * addresses and never freed, and the GC ignores pointers into it.  What they
+ * refer to is marked through a holder object for each run of
+ * RB_ISEQ_HOLDER_SLOTS of them. */
+#define RB_ISEQ_SPACE_BYTES  ((size_t)1 << 30) /* of addresses, not of memory */
+#define RB_ISEQ_SLOT_BYTES   ((size_t)32)
+#define RB_ISEQ_HOLDER_SLOTS 64
+#define RB_ISEQ_HOLDER_COUNT (RB_ISEQ_SPACE_BYTES / (RB_ISEQ_SLOT_BYTES * RB_ISEQ_HOLDER_SLOTS))
+
+struct rb_gc_mark_ctx;
+void rb_gc_iseq_holder_mark(void *first);
+void rb_gc_iseq_holder_compact(void *first);
+void rb_iseq_holder_mark_and_move(const struct rb_gc_mark_ctx *ctx, void *first, bool reference_updating);
+void rb_iseq_space_mark(void);
+RUBY_EXTERN char *rb_iseq_space;
+extern VALUE rb_iseq_holders[];
+
+static inline bool
+rb_iseq_address_p(VALUE obj)
+{
+    return (uintptr_t)obj - (uintptr_t)rb_iseq_space < RB_ISEQ_SPACE_BYTES;
+}
+
+static inline VALUE
+rb_iseq_holder_of(VALUE iseq)
+{
+    return rb_iseq_holders[(iseq - (uintptr_t)rb_iseq_space) / (RB_ISEQ_SLOT_BYTES * RB_ISEQ_HOLDER_SLOTS)];
+}
+
 /* ment is in method.h */
 
 #define THROW_DATA_P(err) imemo_throw_data_p((VALUE)err)

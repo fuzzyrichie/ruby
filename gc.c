@@ -1529,7 +1529,7 @@ rb_gc_declare_weak_references(VALUE obj)
 static inline bool
 gc_weak_reference_alive_p(void *objspace, VALUE obj)
 {
-    if (SPECIAL_CONST_P(obj)) return true;
+    if (SPECIAL_CONST_P(obj) || rb_iseq_address_p(obj)) return true;
 
     return rb_gc_impl_handle_weak_references_alive_p(objspace, obj);
 }
@@ -1540,9 +1540,6 @@ rb_gc_handle_weak_references_alive_p(void *objspace, VALUE obj)
     return gc_weak_reference_alive_p(objspace, obj);
 }
 
-void rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace);
-void rb_iseq_handle_env_weak_references(rb_env_t *env, void *objspace);
-void rb_iseq_stop_weak_references(VALUE obj);
 
 void
 rb_gc_handle_weak_references(void *objspace, VALUE obj)
@@ -1575,12 +1572,6 @@ rb_gc_handle_weak_references(void *objspace, VALUE obj)
             }
             break;
           }
-          case imemo_iseq:
-            rb_iseq_handle_weak_references((rb_iseq_t *)obj, objspace);
-            break;
-          case imemo_env:
-            rb_iseq_handle_env_weak_references((rb_env_t *)obj, objspace);
-            break;
           case imemo_subclasses: {
             struct rb_subclasses *subs = (struct rb_subclasses *)obj;
             VALUE *entries = rb_imemo_subclasses_entries(obj);
@@ -2375,7 +2366,8 @@ rb_objspace_free_objects(void *objspace)
 int
 rb_objspace_garbage_object_p(VALUE obj)
 {
-    return !SPECIAL_CONST_P(obj) && rb_gc_impl_garbage_object_p(rb_gc_get_objspace(), obj);
+    return !SPECIAL_CONST_P(obj) && !rb_iseq_address_p(obj) &&
+        rb_gc_impl_garbage_object_p(rb_gc_get_objspace(), obj);
 }
 
 int
@@ -3133,24 +3125,28 @@ rb_gc_current_mark_ctx(void)
 static inline void
 gc_mark_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 {
+    if (rb_iseq_address_p(obj)) return;
     RB_GC_MARK_OR_TRAVERSE(ctx, rb_gc_impl_mark, obj, obj, false);
 }
 
 static inline void
 gc_mark_and_pin_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 {
+    if (rb_iseq_address_p(obj)) return;
     RB_GC_MARK_OR_TRAVERSE(ctx, rb_gc_impl_mark_and_pin, obj, obj, false);
 }
 
 static inline void
 gc_mark_maybe_internal(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 {
+    if (rb_iseq_address_p(obj)) return;
     RB_GC_MARK_OR_TRAVERSE(ctx, rb_gc_impl_mark_maybe, obj, obj, true);
 }
 
 static inline void
 gc_mark_and_move_internal(const struct rb_gc_mark_ctx *ctx, VALUE *ptr)
 {
+    if (rb_iseq_address_p(*ptr)) return;
     RB_GC_MARK_OR_TRAVERSE(ctx, rb_gc_impl_mark_and_move, ptr, *ptr, false);
 }
 
@@ -3216,6 +3212,21 @@ void
 rb_gc_mark_and_move_ctx(const struct rb_gc_mark_ctx *ctx, VALUE *ptr)
 {
     gc_mark_and_move_internal(ctx, ptr);
+}
+
+/* The mark and compaction callbacks of an ISeq holder */
+void
+rb_gc_iseq_holder_mark(void *first)
+{
+    const struct rb_gc_mark_ctx ctx = gc_current_mark_ctx();
+    rb_iseq_holder_mark_and_move(&ctx, first, false);
+}
+
+void
+rb_gc_iseq_holder_compact(void *first)
+{
+    const struct rb_gc_mark_ctx ctx = gc_current_mark_ctx();
+    rb_iseq_holder_mark_and_move(&ctx, first, true);
 }
 
 typedef void each_location_func(const struct rb_gc_mark_ctx *ctx, VALUE obj, void *data);
@@ -3443,7 +3454,7 @@ gc_mark_machine_stack_location_maybe(const struct rb_gc_mark_ctx *ctx, VALUE obj
 static bool
 gc_object_moved_p_internal(void *objspace, VALUE obj)
 {
-    if (SPECIAL_CONST_P(obj)) {
+    if (SPECIAL_CONST_P(obj) || rb_iseq_address_p(obj)) {
         return false;
     }
 
@@ -3453,7 +3464,7 @@ gc_object_moved_p_internal(void *objspace, VALUE obj)
 static VALUE
 gc_location_internal(void *objspace, VALUE value)
 {
-    if (SPECIAL_CONST_P(value)) {
+    if (SPECIAL_CONST_P(value) || rb_iseq_address_p(value)) {
         return value;
     }
 
@@ -4221,12 +4232,15 @@ rb_gc_obj_optimal_size(VALUE obj)
 void
 rb_gc_writebarrier(VALUE a, VALUE b)
 {
+    if (rb_iseq_address_p(b)) return;
+    if (rb_iseq_address_p(a)) a = rb_iseq_holder_of(a);
     rb_gc_impl_writebarrier(rb_gc_get_objspace(), a, b);
 }
 
 void
 rb_gc_writebarrier_unprotect(VALUE obj)
 {
+    if (rb_iseq_address_p(obj)) obj = rb_iseq_holder_of(obj);
     rb_gc_impl_writebarrier_unprotect(rb_gc_get_objspace(), obj);
 }
 
@@ -4236,6 +4250,7 @@ rb_gc_writebarrier_unprotect(VALUE obj)
 void
 rb_gc_writebarrier_remember(VALUE obj)
 {
+    if (rb_iseq_address_p(obj)) obj = rb_iseq_holder_of(obj);
     rb_gc_impl_writebarrier_remember(rb_gc_get_objspace(), obj);
 }
 
@@ -5116,9 +5131,6 @@ rb_gc_prepare_heap_process_object(VALUE obj)
         // Precompute the string coderange. This both save time for when it will be
         // eventually needed, and avoid mutating heap pages after a potential fork.
         rb_enc_str_coderange(obj);
-        break;
-      case T_IMEMO:
-        rb_iseq_stop_weak_references(obj);
         break;
       default:
         break;

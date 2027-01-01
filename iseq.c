@@ -105,70 +105,6 @@ compile_data_free(struct iseq_compile_data *compile_data)
     }
 }
 
-static void
-remove_from_constant_cache(ID id, IC ic)
-{
-    rb_vm_t *vm = GET_VM();
-    VALUE lookup_result;
-    st_data_t ic_data = (st_data_t)ic;
-
-    if (rb_id_table_lookup(&vm->constant_cache, id, &lookup_result)) {
-        if (CONSTANT_CACHE_SINGLE_P(lookup_result)) {
-            if (CONSTANT_CACHE_SINGLE_IC(lookup_result) == ic) {
-                rb_id_table_delete(&vm->constant_cache, id);
-            }
-            return;
-        }
-
-        set_table *ics = (set_table *)lookup_result;
-        set_table_delete(ics, &ic_data);
-
-        if (ics->num_entries == 0 &&
-                // See comment in vm_track_constant_cache on why we need this check
-                id != vm->inserting_constant_cache_id) {
-            rb_id_table_delete(&vm->constant_cache, id);
-            set_free_table(ics);
-        }
-    }
-}
-
-// When an ISEQ is being freed, all of its associated ICs are going to go away
-// as well. Because of this, we need to iterate over the ICs, and clear them
-// from the VM's constant cache.
-static void
-iseq_clear_ic_references(const rb_iseq_t *iseq)
-{
-    // In some cases (when there is a compilation error), we end up with
-    // ic_size greater than 0, but no allocated is_entries buffer.
-    // If there's no is_entries buffer to loop through, return early.
-    // [Bug #19173]
-    if (!ISEQ_IS_ENTRIES(ISEQ_BODY(iseq))) {
-        return;
-    }
-
-    const unsigned int ic_size = iseq_body_ic_size(ISEQ_BODY(iseq));
-    IC ics = ISEQ_IS_IC_ENTRIES(ISEQ_BODY(iseq));
-    for (unsigned int ic_idx = 0; ic_idx < ic_size; ic_idx++) {
-        IC ic = &ics[ic_idx];
-
-        // Iterate over the IC's constant path's segments and clean any references to
-        // the ICs out of the VM's constant cache table.
-        const rb_const_path_t const_path = ic->const_path;
-
-        // It's possible that segments is NULL if we overallocated an IC but
-        // optimizations removed the instruction using it
-        if (!const_path)
-            continue;
-
-        size_t i = 0;
-        ID segment;
-        while ((segment = const_path_aref(const_path, i))) {
-            remove_from_constant_cache(segment, ic);
-            i++;
-        }
-    }
-}
-
 rb_hook_list_t *
 rb_iseq_local_hooks(const rb_iseq_t *iseq, rb_ractor_t *r, bool create)
 {
@@ -266,66 +202,9 @@ iseq_local_table_base(const struct rb_iseq_constant_body *body)
 }
 
 static void
-iseq_local_table_free(const struct rb_iseq_constant_body *body)
-{
-    iseq_part_free(body, iseq_local_table_base(body));
-}
-
-static void
-iseq_param_free(struct rb_iseq_constant_body *body)
-{
-    if (!iseq_param_ext_p(body)) return;
-
-    iseq_part_free(body, iseq_param_ext(body));
-}
-
-static void
 iseq_unit_release(struct rb_iseq_unit *unit)
 {
     if (unit && RUBY_ATOMIC_FETCH_SUB(unit->refcount, 1) == 1) ruby_mimfree(unit);
-}
-
-void
-rb_iseq_free(const rb_iseq_t *iseq)
-{
-    RUBY_FREE_ENTER("iseq");
-
-    if (iseq && ISEQ_BODY(iseq)) {
-        iseq_clear_ic_references(iseq);
-        struct rb_iseq_constant_body *const body = ISEQ_BODY(iseq);
-#if USE_YJIT
-        if (rb_yjit_enabled_p) rb_yjit_iseq_free(iseq);
-        if (FL_TEST_RAW((VALUE)iseq, ISEQ_TRANSLATED)) {
-            RUBY_ASSERT(ATOMIC_U64_LOAD_RELAXED(rb_yjit_live_iseq_count) > 0);
-            ATOMIC_U64_FETCH_ADD_RELAXED(rb_yjit_live_iseq_count, -1);
-        }
-#endif
-#if USE_ZJIT
-        if (rb_zjit_enabled_p) rb_zjit_iseq_free(iseq);
-#endif
-#if USE_YJIT || USE_ZJIT
-        struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
-        if (jit_data) ruby_mimfree(jit_data);
-#endif
-        iseq_part_free(body, rb_iseq_catch_table(body));
-        if (body->iseq_encoded) {
-            /* the literals, call data and inline caches */
-            char *memo = rb_iseq_code_block(body);
-            rb_segment_free(ISEQ_SEGMENT_MEMO, memo, (char *)body->memo_end - memo);
-            rb_segment_free(ISEQ_SEGMENT_CODE, body->iseq_encoded, iseq_body_iseq_size(body));
-        }
-        iseq_insns_info_free(body);
-        insn_info_stale();
-        rb_iseq_heap_free(body->variable);
-
-        iseq_local_table_free(body);
-        iseq_param_free(body);
-        compile_data_free(ISEQ_COMPILE_DATA(iseq));
-        iseq_unit_release(body->location.unit);
-        rb_iseq_heap_free(body);
-    }
-
-    RUBY_FREE_LEAVE("iseq");
 }
 
 static void
@@ -506,109 +385,6 @@ cc_is_active(const struct rb_callcache *cc)
     return vm_cc_valid(cc) && !METHOD_ENTRY_INVALIDATED(vm_cc_cme(cc));
 }
 
-rb_iseq_t *rb_iseq_freed_root;
-
-/* A TOP or class body without locals is referenced weakly by the iseqs and envs
- * under it: once it has run, nothing needs more than its type and empty local
- * table, which rb_iseq_freed_root stands in for after it is freed. */
-void
-rb_iseq_mark_and_move_ancestor(const struct rb_gc_mark_ctx *ctx, VALUE holder, rb_iseq_t **ptr, bool reference_updating)
-{
-    // rb_iseq_freed_root is a pinned root of the main Ractor
-    if (!*ptr || *ptr == rb_iseq_freed_root) return;
-    if (!reference_updating && FL_TEST_RAW(holder, RUBY_FL_WEAK_REFERENCE)) {
-        RUBY_ASSERT(FL_TEST_RAW((VALUE)*ptr, ISEQ_WEAKLY_REFERENCED));
-        return;
-    }
-    rb_gc_mark_and_move_ptr_ctx(ctx, ptr);
-}
-
-// Set before any child is created, so that every holder can be declared at birth.
-void
-rb_iseq_check_weakly_referenced(rb_iseq_t *iseq)
-{
-    const struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    if ((body->type == ISEQ_TYPE_TOP || body->type == ISEQ_TYPE_CLASS) &&
-            body->local_table_size == 0 && NIL_P(ISEQ_SCRIPT_LINES(iseq))) {
-        FL_SET_RAW((VALUE)iseq, ISEQ_WEAKLY_REFERENCED);
-    }
-    else {
-        FL_UNSET_RAW((VALUE)iseq, ISEQ_WEAKLY_REFERENCED);
-    }
-}
-
-void
-rb_iseq_declare_weak_holder(VALUE holder, const rb_iseq_t *ancestor)
-{
-    if (ancestor && (VALUE)ancestor != holder && FL_TEST_RAW((VALUE)ancestor, ISEQ_WEAKLY_REFERENCED)) {
-        rb_gc_declare_weak_references(holder);
-    }
-}
-
-// A class body is its own local iseq: its weak ancestor is the enclosing body.
-void
-rb_iseq_declare_weak_iseq_holder(rb_iseq_t *iseq)
-{
-    const struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(ISEQ_BODY(iseq));
-    rb_iseq_declare_weak_holder((VALUE)iseq, link->local_iseq != iseq ? link->local_iseq : link->parent_iseq);
-}
-
-static bool
-handle_weak_ancestor(void *objspace, rb_iseq_t **ptr)
-{
-    if (!*ptr) return false;
-    if (!rb_gc_handle_weak_references_alive_p(objspace, (VALUE)*ptr)) {
-        *ptr = rb_iseq_freed_root;
-        return false;
-    }
-    return FL_TEST_RAW((VALUE)*ptr, ISEQ_WEAKLY_REFERENCED);
-}
-
-// Once every ancestor is freed, the holder only points at the immortal
-// rb_iseq_freed_root and no longer needs to be processed on each GC.
-void
-rb_iseq_handle_env_weak_references(rb_env_t *env, void *objspace)
-{
-    if (!handle_weak_ancestor(objspace, &env->iseq)) {
-        FL_UNSET_RAW((VALUE)env, RUBY_FL_WEAK_REFERENCE);
-    }
-}
-
-void
-rb_iseq_handle_weak_references(rb_iseq_t *iseq, void *objspace)
-{
-    struct rb_iseq_constant_body *body = ISEQ_BODY(iseq);
-    bool weak = false;
-
-    if (body && body->has_parent) {
-        struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
-        if (link->local_iseq != iseq) weak |= handle_weak_ancestor(objspace, &link->local_iseq);
-        weak |= handle_weak_ancestor(objspace, (rb_iseq_t **)&link->parent_iseq);
-    }
-    if (!weak) FL_UNSET_RAW((VALUE)iseq, RUBY_FL_WEAK_REFERENCE);
-}
-
-// Process.warmup assumes the remaining ancestors stay alive.
-void
-rb_iseq_stop_weak_references(VALUE obj)
-{
-    if (rb_obj_is_iseq(obj)) {
-        FL_UNSET_RAW(obj, ISEQ_WEAKLY_REFERENCED);
-        if (FL_TEST_RAW(obj, RUBY_FL_WEAK_REFERENCE)) {
-            struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(ISEQ_BODY((rb_iseq_t *)obj));
-            FL_UNSET_RAW(obj, RUBY_FL_WEAK_REFERENCE);
-            // While weak, the ancestor was never marked through this holder,
-            // so the GC never checked this old-to-young relation.
-            RB_OBJ_WRITTEN(obj, Qundef, (VALUE)link->local_iseq);
-            RB_OBJ_WRITTEN(obj, Qundef, (VALUE)link->parent_iseq);
-        }
-    }
-    else if (imemo_type_p(obj, imemo_env) && FL_TEST_RAW(obj, RUBY_FL_WEAK_REFERENCE)) {
-        FL_UNSET_RAW(obj, RUBY_FL_WEAK_REFERENCE);
-        RB_OBJ_WRITTEN(obj, Qundef, (VALUE)((rb_env_t *)obj)->iseq);
-    }
-}
-
 void
 rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool reference_updating)
 {
@@ -622,29 +398,9 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
         struct rb_iseq_variable *v = ISEQ_VARIABLE(iseq);
         if (v) {
             rb_gc_mark_and_move_ctx(ctx, &v->script_lines);
-            if (v->mandatory_only_iseq) rb_gc_mark_and_move_ptr_ctx(ctx, &v->mandatory_only_iseq);
         }
         rb_gc_mark_and_move_ctx(ctx, &body->location.label);
         if (body->location.unit) rb_gc_mark_and_move_ctx(ctx, &body->location.unit->pathobj);
-        if (body->has_parent) {
-            struct rb_iseq_parent_link *link = ISEQ_PARENT_LINK(body);
-            rb_iseq_t **parent = (rb_iseq_t **)&link->parent_iseq;
-            if (link->local_iseq == iseq) {
-                rb_gc_mark_and_move_ptr_ctx(ctx, &link->local_iseq);
-                rb_iseq_mark_and_move_ancestor(ctx, (VALUE)iseq, parent, reference_updating);
-            }
-            else {
-                // A parent other than the local iseq is a block, never a weak ancestor.
-                if (*parent == link->local_iseq) {
-                    rb_iseq_mark_and_move_ancestor(ctx, (VALUE)iseq, parent, reference_updating);
-                }
-                else if (*parent) {
-                    rb_gc_mark_and_move_ptr_ctx(ctx, parent);
-                }
-                rb_iseq_mark_and_move_ancestor(ctx, (VALUE)iseq, &link->local_iseq, reference_updating);
-            }
-        }
-
         if (ISEQ_CALL_DATA(body)) {
             struct rb_call_data *cds = ISEQ_CALL_DATA(body);
             const unsigned int ci_size = iseq_body_ci_size(body);
@@ -1063,6 +819,7 @@ rb_iseq_compact(rb_iseq_t *iseq)
     rb_iseq_heap_free_many(from, PARTS);
     insn_info_stale();
     rb_iseq_shape_sync(ISEQ_BODY(iseq)); /* the parameters may have moved */
+    rb_gc_writebarrier_remember((VALUE)iseq);
 }
 
 static rb_iseq_t *
@@ -1255,7 +1012,6 @@ set_relation(rb_iseq_t *iseq, const rb_iseq_t *piseq)
     else {
         RB_OBJ_WRITE(iseq, &link->local_iseq, ISEQ_LOCAL(piseq));
     }
-    rb_iseq_declare_weak_iseq_holder(iseq);
 }
 
 static struct iseq_compile_data_storage *
@@ -2591,26 +2347,6 @@ rb_iseq_label(const rb_iseq_t *iseq)
     return ISEQ_BODY(iseq)->location.label;
 }
 
-/* The label of a freed local root, recovered from the "block in <class:Foo>" style
- * label the compiler gave the nearest block, rescue or ensure under it. */
-VALUE
-rb_iseq_freed_local_label(const rb_iseq_t *iseq)
-{
-    for (; iseq && iseq != rb_iseq_freed_root; iseq = ISEQ_PARENT(iseq)) {
-        VALUE label = ISEQ_BODY(iseq)->location.label;
-        if (!RB_TYPE_P(label, T_STRING)) continue;
-        const char *ptr = RSTRING_PTR(label);
-        const char *in = strstr(ptr, " in ");
-        if (in) {
-            in += 4;
-            VALUE base_label = rb_fstring_new(in, RSTRING_LEN(label) - (in - ptr));
-            RB_GC_GUARD(label);
-            return base_label;
-        }
-    }
-    return ISEQ_BODY(rb_iseq_freed_root)->location.label;
-}
-
 VALUE
 rb_iseq_base_label(const rb_iseq_t *iseq)
 {
@@ -2619,9 +2355,6 @@ rb_iseq_base_label(const rb_iseq_t *iseq)
 
     if (local_iseq == NULL || local_iseq == iseq) {
         return body->location.label;
-    }
-    else if (local_iseq == rb_iseq_freed_root) {
-        return rb_iseq_freed_local_label(iseq);
     }
     else {
         return ISEQ_BODY(rb_iseq_check(local_iseq))->location.label;
@@ -2672,31 +2405,22 @@ rb_iseq_coverage(const rb_iseq_t *iseq)
     return ISEQ_COVERAGE(iseq);
 }
 
-static int
-remove_coverage_i(void *vstart, void *vend, size_t stride, void *data)
+static void
+remove_coverage_i(rb_iseq_t *iseq, void *data)
 {
-    VALUE v = (VALUE)vstart;
-    for (; v != (VALUE)vend; v += stride) {
-        void *ptr = rb_asan_poisoned_object_p(v);
-        rb_asan_unpoison_object(v, false);
-
-        // A failed ibf load can leave an iseq without a body.
-        if (rb_obj_is_iseq(v) && !FL_TEST_RAW(v, ISEQ_NOT_LOADED_YET)) {
-            rb_iseq_t *iseq = (rb_iseq_t *)v;
-            if (ISEQ_VARIABLE(iseq)) {
-                ISEQ_COVERAGE_SET(iseq, Qnil);
-            }
-        }
-
-        asan_poison_object_if(ptr, v);
+    // A failed ibf load can leave an iseq without a body.
+    if (!FL_TEST_RAW((VALUE)iseq, ISEQ_NOT_LOADED_YET) && ISEQ_BODY(iseq) && ISEQ_VARIABLE(iseq)) {
+        ISEQ_COVERAGE_SET(iseq, Qnil);
     }
-    return 0;
 }
 
 void
 rb_iseq_remove_coverage_all(void)
 {
-    rb_objspace_each_objects(remove_coverage_i, NULL);
+    RB_VM_LOCKING() {
+        rb_vm_barrier();
+        rb_iseq_each(remove_coverage_i, NULL);
+    }
 }
 
 /* define wrapper class methods (RubyVM::InstructionSequence) */
@@ -5257,17 +4981,12 @@ rb_clear_bf_ccs(void)
 static int
 trace_set_i(void *vstart, void *vend, size_t stride, void *data)
 {
-    rb_iseq_events_t turnon_events = *(rb_iseq_events_t *)data;
-
     VALUE v = (VALUE)vstart;
     for (; v != (VALUE)vend; v += stride) {
         void *ptr = rb_asan_poisoned_object_p(v);
         rb_asan_unpoison_object(v, false);
 
-        if (rb_obj_is_iseq(v)) {
-            rb_iseq_trace_set(rb_iseq_check((rb_iseq_t *)v), turnon_events);
-        }
-        else if (clear_attr_cc(v)) {
+        if (clear_attr_cc(v)) {
         }
         else if (clear_bf_cc(v)) {
         }
@@ -5277,10 +4996,23 @@ trace_set_i(void *vstart, void *vend, size_t stride, void *data)
     return 0;
 }
 
+static void
+trace_set_iseq_i(rb_iseq_t *iseq, void *data)
+{
+    /* one whose compilation failed has no code to instrument */
+    if (ISEQ_BODY(iseq) && (FL_TEST_RAW((VALUE)iseq, ISEQ_NOT_LOADED_YET) || ISEQ_EXECUTABLE_P(iseq))) {
+        rb_iseq_trace_set(rb_iseq_check(iseq), *(rb_iseq_events_t *)data);
+    }
+}
+
 void
 rb_iseq_trace_set_all(rb_iseq_events_t turnon_events)
 {
-    rb_objspace_each_objects(trace_set_i, &turnon_events);
+    rb_objspace_each_objects(trace_set_i, NULL);
+    RB_VM_LOCKING() {
+        rb_vm_barrier();
+        rb_iseq_each(trace_set_iseq_i, &turnon_events);
+    }
 }
 
 VALUE
@@ -5486,11 +5218,4 @@ Init_ISeq(void)
 
     rb_undef_method(CLASS_OF(rb_cISeq), "translate");
     rb_undef_method(CLASS_OF(rb_cISeq), "load_iseq");
-
-    rb_iseq_t *freed_root = rb_iseq_alloc_with_dummy_path(rb_fstring_lit("<top (freed)>"));
-#if USE_ZJIT
-    FL_SET_RAW((VALUE)freed_root, ISEQ_CREF_BOUND | ISEQ_CREF_REBOUND);
-#endif
-    rb_vm_register_global_object((VALUE)freed_root);
-    rb_iseq_freed_root = freed_root;
 }

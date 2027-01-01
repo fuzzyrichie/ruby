@@ -151,6 +151,9 @@ struct rb_ractor_struct {
     VALUE name;
     VALUE loc;
 
+    /* ISeq slots this Ractor still has to use, see rb_iseq_slot_alloc() */
+    size_t iseq_slot_next, iseq_slot_end;
+
     enum ractor_status status_;
 
     struct ccan_list_node vmlr_node;
