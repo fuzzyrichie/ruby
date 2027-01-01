@@ -369,7 +369,16 @@ struct rb_compile_option_struct {
 void rb_iseq_insn_info_setup(struct rb_iseq_constant_body *body, const struct iseq_insn_info_entry *entries,
                              const unsigned int *positions, unsigned int size,
                              const uint8_t *node_ids, unsigned int node_ids_size);
-struct iseq_insn_info_entry rb_iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos);
+struct rb_iseq_insn_info_reader {
+    const uint8_t *ptr;
+    unsigned int left;     /* entries not yet taken, including the next one */
+    unsigned int next_pos;
+    int next_line;
+    rb_event_flag_t next_events;
+    struct iseq_insn_info_entry entry; /* the last one taken */
+};
+struct rb_iseq_insn_info_reader rb_iseq_insn_info_reader(const struct rb_iseq_constant_body *body);
+struct iseq_insn_info_entry rb_iseq_insn_info_next(struct rb_iseq_insn_info_reader *r, size_t pos);
 int rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos);
 int rb_vm_insn_decode(const VALUE opcode);
 

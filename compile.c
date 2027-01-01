@@ -13413,9 +13413,9 @@ ibf_load_builtin(const struct ibf_load *load, ibf_offset_t *offset)
 }
 
 static int
-ibf_dump_insn_header(struct ibf_dump *dump, const rb_iseq_t *iseq, unsigned int pos, VALUE insn, int prev_line)
+ibf_dump_insn_header(struct ibf_dump *dump, struct rb_iseq_insn_info_reader *lines, unsigned int pos, VALUE insn, int prev_line)
 {
-    struct iseq_insn_info_entry info = rb_iseq_insn_info_at(iseq, pos);
+    struct iseq_insn_info_entry info = rb_iseq_insn_info_next(lines, pos);
     bool changed = info.events || info.line_no != prev_line;
 
     // Most instructions have no events and stay on the same line, so we use
@@ -13533,10 +13533,11 @@ ibf_dump_code(struct ibf_dump *dump, const rb_iseq_t *iseq)
     }
 
     int prev_line = body->location.first_lineno;
+    struct rb_iseq_insn_info_reader lines = rb_iseq_insn_info_reader(body);
     for (unsigned int code_index = 0; code_index < iseq_size;) {
         const rb_code_t *pc = body->iseq_encoded + code_index;
         const int insn = rb_iseq_bare_insn(pc);
-        prev_line = ibf_dump_insn_header(dump, iseq, code_index, insn, prev_line);
+        prev_line = ibf_dump_insn_header(dump, &lines, code_index, insn, prev_line);
         code_index += rb_iseq_insn_bytesize_as(pc, insn);
     }
 

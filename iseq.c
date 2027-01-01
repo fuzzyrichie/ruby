@@ -3116,10 +3116,43 @@ rb_iseq_previous_lineno(const rb_iseq_t *iseq, size_t pos)
     return rb_iseq_line_no(iseq, pos - 1);
 }
 
-struct iseq_insn_info_entry
-rb_iseq_insn_info_at(const rb_iseq_t *iseq, size_t pos)
+/* For visiting instructions in order, which needs no search for each one. */
+static void
+insn_info_reader_advance(struct rb_iseq_insn_info_reader *r)
 {
-    return iseq_insn_info_at(iseq, pos);
+    struct insn_info_cursor c = { .pos = r->next_pos, .line = r->next_line };
+    insn_info_read(&c, &r->ptr);
+    r->next_pos = c.pos;
+    r->next_line = c.line;
+    r->next_events = c.events;
+}
+
+struct rb_iseq_insn_info_reader
+rb_iseq_insn_info_reader(const struct rb_iseq_constant_body *body)
+{
+    struct iseq_insn_info_view info;
+    rb_iseq_insn_info_view(body, &info);
+
+    struct rb_iseq_insn_info_reader r = {
+        .ptr = info.stream, .left = info.size, .next_line = body->location.first_lineno,
+    };
+    if (r.left) {
+        insn_info_reader_advance(&r);
+        /* the first entry stands for any instruction before it, too */
+        r.entry = (struct iseq_insn_info_entry){ .line_no = r.next_line, .events = r.next_events };
+    }
+    return r;
+}
+
+/* The last entry at or before pos, which must not go backwards. */
+struct iseq_insn_info_entry
+rb_iseq_insn_info_next(struct rb_iseq_insn_info_reader *r, size_t pos)
+{
+    while (r->left && r->next_pos <= pos) {
+        r->entry = (struct iseq_insn_info_entry){ .line_no = r->next_line, .events = r->next_events };
+        if (--r->left) insn_info_reader_advance(r);
+    }
+    return r->entry;
 }
 
 int
