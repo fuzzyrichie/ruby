@@ -437,18 +437,6 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
         }
     }
 
-    if (rb_iseq_catch_table(body)) {
-        struct iseq_catch_table *table = rb_iseq_catch_table(body);
-
-        for (unsigned int i = 0; i < table->size; i++) {
-            struct iseq_catch_table_entry *entry;
-            entry = UNALIGNED_MEMBER_PTR(table, entries[i]);
-            if (entry->iseq) {
-                rb_gc_mark_and_move_ptr_ctx(ctx, &entry->iseq);
-            }
-        }
-    }
-
 #if USE_YJIT || USE_ZJIT
     /* The JIT payload's critical section is the VM lock (racing other Ractors'
      * compile/invalidate). Iseqs are born shareable, so a multi-Ractor local GC
@@ -459,8 +447,6 @@ rb_iseq_mark_and_move(const struct rb_gc_mark_ctx *ctx, rb_iseq_t *iseq, bool re
     bool jit_payload_p = jit_payload != NULL;
 #endif
     if (reference_updating) {
-        /* the word which names this iseq to frames, in case it moved */
-        if (body->iseq_encoded) *rb_iseq_owner_slot(body->iseq_encoded) = (VALUE)iseq;
 #if USE_YJIT || USE_ZJIT
         if (jit_payload_p) {
             if (jit_payload_lock_p) {

@@ -155,7 +155,6 @@ pub struct Invariants {
 impl Invariants {
     /// Update object references in Invariants
     pub fn update_references(&mut self) {
-        self.update_no_ep_escape_iseq_patch_points();
         self.update_cme_patch_points();
         self.update_no_singleton_class_patch_points();
         self.update_constant_state_patch_points();
@@ -184,18 +183,6 @@ impl Invariants {
     /// Forget a class when freeing it. A freed object's address may be reused, and dead VALUEs must not reach `rb_gc_location()`.
     pub fn forget_klass(&mut self, klass: VALUE) {
         self.no_singleton_class_patch_points.remove(&klass);
-    }
-
-    /// Update ISEQ references in Invariants::no_ep_escape_iseq_patch_points
-    fn update_no_ep_escape_iseq_patch_points(&mut self) {
-        let updated = std::mem::take(&mut self.no_ep_escape_iseq_patch_points)
-            .into_iter()
-            .map(|(iseq, patch_points)| {
-                let new_iseq = unsafe { rb_gc_location(iseq.into()) };
-                (new_iseq.as_iseq(), patch_points)
-            })
-            .collect();
-        self.no_ep_escape_iseq_patch_points = updated;
     }
 
     fn update_cme_patch_points(&mut self) {
@@ -231,12 +218,11 @@ impl Invariants {
         }
     }
 
-    /// Update ISEQs and crefs in Invariants::iseq_crefs. See update_constant_state_patch_points().
+    /// Update the crefs in Invariants::iseq_crefs. See update_constant_state_patch_points().
     fn update_iseq_crefs(&mut self) {
         self.iseq_crefs = mem::take(&mut self.iseq_crefs).into_iter().filter_map(|(iseq, cref)| {
-            let new_iseq = unsafe { rb_gc_location(iseq.into()) }.as_iseq();
             let new_cref = NonNull::new(unsafe { rb_gc_location(cref.into()) }.as_mut_ptr())?;
-            Some((new_iseq, new_cref))
+            Some((iseq, new_cref))
         }).collect();
     }
 

@@ -15574,7 +15574,6 @@ ibf_loader_mark(void *ptr)
     rb_gc_mark(load->path_override);
     rb_gc_mark(load->realpath_override);
     rb_gc_mark(load->pathobj);
-    rb_gc_mark(load->dummy_frame_iseq);
     rb_gc_mark(load->iseq_list);
     rb_gc_mark(load->global_buffer.obj_list);
 }

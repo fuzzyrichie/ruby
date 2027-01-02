@@ -83,20 +83,6 @@ pub extern "C" fn rb_zjit_root_update_references() {
     }
     let invariants = ZJITState::get_invariants();
     invariants.update_references();
-
-    // Update iseq pointers in all JITFrames for GC compaction.
-    // rb_execution_context_update only updates JITFrames currently on the stack,
-    // but JITFrames not on the stack also need their iseq pointers updated
-    // because the JIT code will reuse them on the next call.
-    // SAFETY: Only pointers to mutable memory from allocator(s) make it into the list.
-    for &jit_frame in ZJITState::get_jit_frames().iter() {
-        unsafe { &mut *jit_frame }.update_references();
-    }
-    // The set is keyed by address, so rebuild it with the new addresses
-    let jit_frame_iseqs = ZJITState::get_jit_frame_iseqs();
-    *jit_frame_iseqs = jit_frame_iseqs.iter()
-        .map(|&iseq| unsafe { rb_gc_location(VALUE::from(iseq)) }.as_iseq())
-        .collect();
 }
 
 fn iseq_mark(payload: &IseqPayload) {
@@ -136,28 +122,7 @@ fn iseq_update_references(payload: &mut IseqPayload) {
     }
 }
 
-fn iseq_version_update_references(mut version: IseqVersionRef) {
-    // Move ISEQ in the payload
-    unsafe { version.as_mut() }.iseq = unsafe { rb_gc_location(version.as_ref().iseq.into()) }.as_iseq();
-
-    // Move ISEQ references in incoming IseqCalls
-    for iseq_call in unsafe { version.as_mut() }.incoming.iter_mut() {
-        let old_iseq = iseq_call.iseq.get();
-        let new_iseq = unsafe { rb_gc_location(VALUE(old_iseq as usize)) }.0 as IseqPtr;
-        if old_iseq != new_iseq {
-            iseq_call.iseq.set(new_iseq);
-        }
-    }
-
-    // Move ISEQ references in outgoing IseqCalls
-    for iseq_call in unsafe { version.as_mut() }.outgoing.iter_mut() {
-        let old_iseq = iseq_call.iseq.get();
-        let new_iseq = unsafe { rb_gc_location(VALUE(old_iseq as usize)) }.0 as IseqPtr;
-        if old_iseq != new_iseq {
-            iseq_call.iseq.set(new_iseq);
-        }
-    }
-
+fn iseq_version_update_references(version: IseqVersionRef) {
     // Move objects baked in JIT code.
     // The code region is already writable because rb_zjit_mark_all_writable() was called
     // before the GC update_references phase. We write directly to avoid per-page mprotect calls.
@@ -227,24 +192,6 @@ pub extern "C" fn rb_zjit_mark_all_executable() {
         return;
     }
     ZJITState::get_code_block().mark_all_executable();
-}
-
-/// Callback for marking GC objects inside [crate::invariants::Invariants].
-#[unsafe(no_mangle)]
-pub extern "C" fn rb_zjit_root_mark() {
-    // Mark iseq pointers in all JITFrames. JITFrames that are currently on the
-    // stack are also marked via rb_execution_context_mark_ctx, but JITFrames not on
-    // the stack still need their iseqs kept alive because JIT code will reuse them.
-    if !ZJITState::has_instance() {
-        return;
-    }
-    // There are far fewer distinct ISEQs than JITFrames, so mark the ISEQs without
-    // loading every JITFrame.
-    with_time_stat(gc_time_ns, || {
-        for &iseq in ZJITState::get_jit_frame_iseqs().iter() {
-            unsafe { rb_gc_mark_movable(VALUE::from(iseq)); }
-        }
-    });
 }
 
 #[cfg(test)]

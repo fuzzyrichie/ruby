@@ -258,12 +258,9 @@ block_mark_and_move(struct rb_block *block)
         {
             struct rb_captured_block *captured = &block->as.captured;
             rb_gc_mark_and_move(&captured->self);
-            {
-                /* code never moves; a code value only keeps its iseq alive */
-                VALUE owner = rb_vm_block_code_owner(captured->code.val);
-                const bool is_code = owner != captured->code.val;
-                rb_gc_mark_and_move(&owner);
-                if (!is_code) captured->code.val = owner;
+            /* only an ifunc is an object; code belongs to an ISeq, which GC does not manage */
+            if (!rb_cfp_code_p((const void *)captured->code.val)) {
+                rb_gc_mark_and_move(&captured->code.val);
             }
             if (captured->ep) {
                 rb_gc_mark_and_move((VALUE *)&captured->ep[VM_ENV_DATA_INDEX_ENV]);

@@ -149,7 +149,6 @@ static void
 location_mark_entry(rb_backtrace_location_t *fi)
 {
     rb_gc_mark((VALUE)fi->cme);
-    if (fi->iseq) rb_gc_mark_movable((VALUE)fi->iseq);
 }
 
 static const rb_data_type_t location_data_type = {
@@ -794,9 +793,6 @@ static void
 location_update_entry(rb_backtrace_location_t *fi)
 {
     rb_gc_update_moved_ptr(&fi->cme);
-    if (fi->iseq) {
-        rb_gc_update_moved_ptr(&fi->iseq);
-    }
 }
 
 static void
@@ -903,7 +899,6 @@ rb_backtrace_blob_mark_ctx(const struct rb_gc_mark_ctx *ctx, const void *blob_, 
     const rb_backtrace_location_t *blob = blob_;
     for (int i = 0; i < size; i++) {
         if (blob[i].cme) rb_gc_mark_ctx(ctx, (VALUE)blob[i].cme);
-        if (blob[i].iseq) rb_gc_mark_ctx(ctx, (VALUE)blob[i].iseq);
     }
 }
 

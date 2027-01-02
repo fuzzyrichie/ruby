@@ -1389,13 +1389,6 @@ impl BranchTarget {
             BranchTarget::Block(blockref) => Some(*blockref),
         }
     }
-
-    fn set_iseq(&self, iseq: IseqPtr) {
-        match self {
-            BranchTarget::Stub(stub) => stub.iseq.set(iseq),
-            BranchTarget::Block(blockref) => unsafe { blockref.as_ref() }.iseq.set(iseq),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1937,35 +1930,10 @@ pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
     return;
 
     fn mark_block(block: &Block, cb: &CodeBlock) {
-        unsafe { rb_gc_mark_movable(block.iseq.get().into()) };
-
         // Mark method entry dependencies
         for cme_dep in block.cme_dependencies.iter() {
             unsafe { rb_gc_mark_movable(cme_dep.get().into()) };
         }
-
-        // Mark outgoing branch entries
-        block.outgoing.for_each(|branch| {
-            let branch = unsafe { branch.as_ref() };
-            for target in branch.targets.iter() {
-                // SAFETY: no mutation inside unsafe
-                let target_iseq = unsafe {
-                    target.ref_unchecked().as_ref().and_then(|target| {
-                        // Avoid get_blockid() on blockref. Can be dangling on dead blocks,
-                        // and the iseq housing the block already naturally handles it.
-                        if target.get_block().is_some() {
-                            None
-                        } else {
-                            Some(target.get_blockid().iseq)
-                        }
-                    })
-                };
-
-                if let Some(target_iseq) = target_iseq {
-                    unsafe { rb_gc_mark_movable(target_iseq.into()) };
-                }
-            }
-        });
 
         // Mark references to objects in generated code.
         for offset in block.gc_obj_offsets.iter() {
@@ -2020,41 +1988,12 @@ pub extern "C" fn rb_yjit_iseq_update_references(iseq: IseqPtr) {
     return;
 
     fn block_update_references(block: &Block, cb: &mut CodeBlock) {
-        block.iseq.set(unsafe { rb_gc_location(block.iseq.get().into()) }.as_iseq());
-
         // Update method entry dependencies
         for cme_dep in block.cme_dependencies.iter() {
             let cur_cme: VALUE = cme_dep.get().into();
             let new_cme = unsafe { rb_gc_location(cur_cme) }.as_cme();
             cme_dep.set(new_cme);
         }
-
-        // Update outgoing branch entries
-        block.outgoing.for_each(|branch| {
-            let branch = unsafe { branch.as_ref() };
-            for target in branch.targets.iter() {
-                // SAFETY: no mutation inside unsafe
-                let current_iseq = unsafe {
-                    target.ref_unchecked().as_ref().and_then(|target| {
-                        // Avoid get_blockid() on blockref. Can be dangling on dead blocks,
-                        // and the iseq housing the block already naturally handles it.
-                        if target.get_block().is_some() {
-                            None
-                        } else {
-                            Some(target.get_blockid().iseq)
-                        }
-                    })
-                };
-
-                if let Some(current_iseq) = current_iseq {
-                    let updated_iseq = unsafe { rb_gc_location(current_iseq.into()) }
-                        .as_iseq();
-                    // SAFETY: the Cell::set is not on the reference given out
-                    // by ref_unchecked.
-                    unsafe { target.ref_unchecked().as_ref().unwrap().set_iseq(updated_iseq) };
-                }
-            }
-        });
 
         // Update references to objects in generated code.
         for offset in block.gc_obj_offsets.iter() {

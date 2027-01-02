@@ -358,23 +358,6 @@ pub extern "C" fn rb_yjit_root_mark() {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn rb_yjit_root_update_references() {
-    if unsafe { INVARIANTS.is_none() } {
-        return;
-    }
-    let no_ep_escape_iseqs = &mut Invariants::get_instance().no_ep_escape_iseqs;
-
-    // Make a copy of the table with updated ISEQ keys
-    let mut updated_copy = HashMap::with_capacity(no_ep_escape_iseqs.len());
-    for (iseq, blocks) in mem::take(no_ep_escape_iseqs) {
-        let new_iseq = unsafe { rb_gc_location(iseq.into()) }.as_iseq();
-        updated_copy.insert(new_iseq, blocks);
-    }
-
-    *no_ep_escape_iseqs = updated_copy;
-}
-
 /// Remove all invariant assumptions made by the block by removing the block as
 /// as a key in all of the relevant tables.
 /// For safety, the block has to be initialized and the vm lock must be held.

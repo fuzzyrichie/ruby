@@ -3839,14 +3839,6 @@ gc_mark_roots_ctx(const struct rb_gc_mark_ctx *ctx, void *objspace, const char *
             rb_yjit_root_mark();
         }
 #endif
-
-#if USE_ZJIT
-        void rb_zjit_root_mark(void);
-        if (rb_zjit_enabled_p) {
-            MARK_CHECKPOINT("ZJIT");
-            rb_zjit_root_mark();
-        }
-#endif
         if (vm_mark_needs_lock) RB_GC_VM_UNLOCK_NO_BARRIER(vm_mark_lock_lev);
 
         if (global_gc || rb_gc_single_objspace_p()) {
@@ -5547,14 +5539,6 @@ rb_gc_update_vm_references(void *objspace)
     rb_vm_update_references(vm);
     rb_gc_update_global_tbl();
     rb_sym_global_symbols_mark_and_move();
-
-#if USE_YJIT
-    void rb_yjit_root_update_references(void); // in Rust
-
-    if (rb_yjit_enabled_p) {
-        rb_yjit_root_update_references();
-    }
-#endif
 
 #if USE_ZJIT
     void rb_zjit_root_update_references(void); // in Rust

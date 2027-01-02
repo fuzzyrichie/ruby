@@ -4251,9 +4251,7 @@ rb_execution_context_update(rb_execution_context_t *ec)
             const VALUE *ep = cfp->ep;
             rb_gc_update_moved(&cfp->self);
             if (CFP_ZJIT_FRAME_P(cfp)) {
-                zjit_jit_frame_t *jit_frame = (zjit_jit_frame_t *)CFP_ZJIT_FRAME(cfp); // drop const
-                // This never writes to the readonly rb_zjit_c_frame as that has NULL iseq.
-                rb_gc_update_moved_ptr(&jit_frame->iseq);
+                const zjit_jit_frame_t *jit_frame = CFP_ZJIT_FRAME(cfp);
                 // materialize_block_code means cfp->block_code is lazy and may
                 // still contain stale data from a previous frame. Otherwise it
                 // was initialized by ZJIT and may have been written later by
@@ -4298,6 +4296,15 @@ mark_local_storage_i(VALUE local, void *data)
     return ID_TABLE_CONTINUE;
 }
 
+/* A block code word holds an ifunc, which is an object, or code, which is not */
+static void
+vm_mark_block_code(const struct rb_gc_mark_ctx *ctx, const void *block_code)
+{
+    if (!rb_cfp_code_p(block_code)) {
+        rb_gc_mark_movable_ctx(ctx, (VALUE)block_code);
+    }
+}
+
 void
 rb_execution_context_mark_ctx(const struct rb_gc_mark_ctx *ctx, const rb_execution_context_t *ec)
 {
@@ -4327,25 +4334,19 @@ rb_execution_context_mark_ctx(const struct rb_gc_mark_ctx *ctx, const rb_executi
             rb_gc_mark_movable_ctx(ctx, cfp->self);
             if (CFP_ZJIT_FRAME_P(cfp)) {
                 const zjit_jit_frame_t *jit_frame = CFP_ZJIT_FRAME(cfp);
-                rb_gc_mark_movable_ctx(ctx, (VALUE)jit_frame->iseq);
                 // materialize_block_code means cfp->block_code is lazy and may
                 // still contain stale data from a previous frame. Otherwise it
                 // was initialized by ZJIT and may have been written later by
                 // vm_caller_setup_arg_block (ISEQ frames) or rb_iterate0 (C frames).
                 if (!ZJIT_FRAME_MATERIALIZE_BLOCK_CODE_P(jit_frame)) {
-                    rb_gc_mark_movable_ctx(ctx, rb_vm_block_code_owner((VALUE)cfp->block_code));
+                    vm_mark_block_code(ctx, cfp->block_code);
                 }
             }
             else {
-                if (rb_cfp_code_p(cfp->_code)) {
-                    /* pinned: the word naming it may not be updated yet when
-                     * compaction next walks this frame */
-                    rb_gc_mark((VALUE)rb_cfp_field_iseq(cfp->_code));
-                }
-                else {
+                if (!rb_cfp_code_p(cfp->_code)) {
                     rb_gc_mark_movable_ctx(ctx, (VALUE)cfp->_code);
                 }
-                rb_gc_mark_movable_ctx(ctx, rb_vm_block_code_owner((VALUE)cfp->block_code));
+                vm_mark_block_code(ctx, cfp->block_code);
             }
 
             if (VM_ENV_LOCAL_P(ep) && VM_ENV_BOXED_P(ep)) {
