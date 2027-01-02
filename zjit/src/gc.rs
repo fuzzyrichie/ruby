@@ -1,9 +1,8 @@
 //! This module is responsible for marking/moving objects on GC.
 
-use std::ptr::null;
 use std::{ffi::c_void, ops::Range};
 use crate::{cruby::*, state::ZJITState, stats::with_time_stat, virtualmem::CodePtr};
-use crate::payload::{IseqPayload, IseqVersionRef, get_iseq_payload_ptr};
+use crate::payload::{IseqPayload, IseqVersionRef};
 use crate::stats::Counter::gc_time_ns;
 
 /// GC callback for marking GC objects in the per-ISEQ payload.
@@ -42,36 +41,6 @@ pub extern "C" fn rb_zjit_iseq_update_references(payload: *mut c_void) {
         }
     };
     with_time_stat(gc_time_ns, || iseq_update_references(payload));
-}
-
-/// GC callback for finalizing an ISEQ. ISEQs are shareable, so sweeping one only happens during
-/// global GC or when there's 1 Ractor running so it doesn't have to be protected by a lock.
-#[unsafe(no_mangle)]
-pub extern "C" fn rb_zjit_iseq_free(iseq: IseqPtr) {
-    if !ZJITState::has_instance() {
-        return;
-    }
-
-    ZJITState::get_invariants().forget_iseq(iseq);
-
-    // If ZJIT has never created a payload for this ISEQ, do nothing.
-    let payload_ptr = get_iseq_payload_ptr(iseq);
-    if payload_ptr.is_null() {
-        return;
-    }
-
-    // Take ownership of the payload and unset it from the ISEQ.
-    let payload = unsafe { Box::from_raw(payload_ptr) };
-    unsafe { rb_iseq_clear_jit_payload(iseq) };
-
-    // Clear IseqVersion references. Patch points may hold raw pointers to them, so
-    // they have to outlive the ISEQ. They're dropped when the assumption is broken.
-    for &version in payload.versions.iter() {
-        unsafe { (*version.as_ptr()).iseq = null() };
-    }
-
-    // Free the IseqPayload.
-    drop(payload);
 }
 
 /// GC callback for finalizing a CME. CMEs are shareable, so sweeping one only happens during

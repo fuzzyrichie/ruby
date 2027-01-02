@@ -1904,51 +1904,6 @@ pub fn for_each_off_stack_iseq_payload<F: FnMut(&mut IseqPayload)>(mut callback:
     }
 }
 
-/// Free the per-iseq payload. ISEQs are shareable, so sweeping one only happens during
-/// global GC or when there's 1 Ractor so it doesn't have to be protected by a lock.
-#[no_mangle]
-pub extern "C" fn rb_yjit_iseq_free(iseq: IseqPtr) {
-    // Free invariants for the ISEQ
-    iseq_free_invariants(iseq);
-
-    let payload = {
-        let payload = unsafe { rb_iseq_get_jit_payload(iseq) };
-        if payload.is_null() {
-            // Nothing to free.
-            return;
-        } else {
-            payload as *mut IseqPayload
-        }
-    };
-
-    // Take ownership of the payload with Box::from_raw().
-    // It drops right before this function returns.
-    // SAFETY: We got the pointer from Box::into_raw().
-    let payload = unsafe { Box::from_raw(payload) };
-
-    // Free all blocks in version_map. The GC doesn't free running iseqs.
-    for versions in &payload.version_map {
-        for block in versions {
-            // SAFETY: blocks in the version_map are always well connected
-            unsafe { free_block(*block, true) };
-        }
-    }
-
-    // Free dead blocks
-    for block in payload.dead_blocks {
-        unsafe { free_block(block, false) };
-    }
-
-    // Free all entries
-    for entryref in payload.entries.iter() {
-        let entry = unsafe { Box::from_raw(entryref.as_ptr()) };
-        mem::drop(entry);
-    }
-
-    // Increment the freed iseq count
-    incr_counter!(freed_iseq_count);
-}
-
 /// GC callback for marking GC objects in the per-iseq payload.
 #[no_mangle]
 pub extern "C" fn rb_yjit_iseq_mark(payload: *mut c_void) {
@@ -4099,9 +4054,7 @@ unsafe fn remove_from_graph(blockref: BlockRef) {
 /// running, as running code may hit [branch_stub_hit] who expects
 /// [Branch] to be live.
 ///
-/// We currently ensure this through the `jit_cont` system in cont.c
-/// and sometimes through the GC calling [rb_yjit_iseq_free]. The GC
-/// has proven that an ISeq is not running if it calls us to free it.
+/// We currently ensure this through the `jit_cont` system in cont.c.
 ///
 /// For delayed deallocation, since dead blocks don't keep
 /// blocks they refer alive, by the time we get here their outgoing

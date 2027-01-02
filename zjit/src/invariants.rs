@@ -162,17 +162,6 @@ impl Invariants {
         self.update_iseq_crefs();
     }
 
-    /// Forget an ISEQ when freeing it. We need to because a) if the address is reused, we'd be
-    /// tracking the wrong object b) dead VALUEs in the table can means we risk passing invalid
-    /// VALUEs to `rb_gc_location()`.
-    pub fn forget_iseq(&mut self, iseq: IseqPtr) {
-        // Why not patch the patch points? If the ISEQ is dead then the GC also proved that all
-        // generated code referencing the ISEQ are unreachable. We mark the ISEQs baked into
-        // generated code.
-        self.no_ep_escape_iseq_patch_points.remove(&iseq);
-        self.iseq_crefs.remove(&iseq);
-    }
-
     /// Record the lexical scope of `iseq` if it's not known yet
     pub fn record_iseq_cref(&mut self, iseq: IseqPtr, cref: NonNull<rb_cref_t>) {
         self.iseq_crefs.entry(iseq).or_insert_with(|| {
@@ -187,12 +176,12 @@ impl Invariants {
         self.iseq_crefs.get(&iseq).copied()
     }
 
-    /// Forget a CME when freeing it. See [Self::forget_iseq] for reasoning.
+    /// Forget a CME when freeing it. A freed object's address may be reused, and dead VALUEs must not reach `rb_gc_location()`.
     pub fn forget_cme(&mut self, cme: *const rb_callable_method_entry_t) {
         self.cme_patch_points.remove(&cme);
     }
 
-    /// Forget a class when freeing it. See [Self::forget_iseq] for reasoning.
+    /// Forget a class when freeing it. A freed object's address may be reused, and dead VALUEs must not reach `rb_gc_location()`.
     pub fn forget_klass(&mut self, klass: VALUE) {
         self.no_singleton_class_patch_points.remove(&klass);
     }

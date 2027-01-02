@@ -177,14 +177,6 @@ pub fn seen_escaped_env(iseq: IseqPtr) -> bool {
     unsafe { rb_jit_iseq_ep_escape_recorded_p(iseq) }
 }
 
-/// Forget an ISEQ remembered in invariants
-pub fn iseq_free_invariants(iseq: IseqPtr) {
-    if unsafe { INVARIANTS.is_none() } {
-        return;
-    }
-    Invariants::get_instance().no_ep_escape_iseqs.remove(&iseq);
-}
-
 // Checks rb_method_basic_definition_p and registers the current block for invalidation if method
 // lookup changes.
 // A "basic method" is one defined during VM boot, so we can use this to check assumptions based on

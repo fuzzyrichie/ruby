@@ -780,12 +780,6 @@ rb_iseq_builder_uint(struct rb_iseq_builder *b, uint64_t v)
 }
 
 void
-rb_iseq_builder_offset(struct rb_iseq_builder *b, int64_t bytes)
-{
-    builder_number(b, (uint64_t)bytes);
-}
-
-void
 rb_iseq_builder_target(struct rb_iseq_builder *b, unsigned int insn_index)
 {
     builder_fixup(b, FIXUP_TARGET, insn_index);

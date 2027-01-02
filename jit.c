@@ -746,14 +746,6 @@ rb_iseq_set_jit_payload(const rb_iseq_t *iseq, void *payload)
 }
 
 void
-rb_iseq_clear_jit_payload(const rb_iseq_t *iseq)
-{
-    RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));
-    struct rb_iseq_jit_data *jit_data = rb_iseq_jit_data(iseq);
-    if (jit_data) jit_data->payload = NULL;
-}
-
-void
 rb_iseq_reset_jit_func(const rb_iseq_t *iseq)
 {
     RUBY_ASSERT_ALWAYS(IMEMO_TYPE_P(iseq, imemo_iseq));

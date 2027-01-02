@@ -424,7 +424,6 @@ void rb_iseq_builder_insn(struct rb_iseq_builder *b, int insn);
 /* Operands of the last added instruction, in order. */
 void rb_iseq_builder_shape(struct rb_iseq_builder *b);
 void rb_iseq_builder_uint(struct rb_iseq_builder *b, uint64_t v);
-void rb_iseq_builder_offset(struct rb_iseq_builder *b, int64_t bytes);
 /* a jump to the instruction with this index, resolved by layout */
 void rb_iseq_builder_target(struct rb_iseq_builder *b, unsigned int insn_index);
 /* Equal keys share a literal slot. */

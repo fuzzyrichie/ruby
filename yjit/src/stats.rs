@@ -569,7 +569,6 @@ make_counters! {
     inline_block_count,
     num_contexts_encoded,
 
-    freed_iseq_count,
 
     exit_from_branch_stub,
 
